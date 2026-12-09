@@ -1,0 +1,6 @@
+# colcon output (built inside the container, on the mounted workspace)
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+__pycache__/
+.pytest_cache/
