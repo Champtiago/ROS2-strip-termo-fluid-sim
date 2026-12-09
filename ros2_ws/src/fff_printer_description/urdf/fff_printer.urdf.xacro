@@ -13,26 +13,35 @@
 
   Primitives only (no meshes), so it loads in RViz and Gazebo without resource paths.
   xacro args:  gazebo:=true  adds the gz-sim joint controller / joint state plugins.
+               bed_x/y/z, v_xy/z/e  printer size and speeds; the launch files set them from
+               a printer profile (fff_printer_sim/printer.py). The frame scales with the bed.
 -->
 <robot name="fff_printer" xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:arg name="gazebo" default="false"/>
+  <xacro:arg name="bed_x" default="0.25"/>   <!-- build volume [m] -->
+  <xacro:arg name="bed_y" default="0.25"/>
+  <xacro:arg name="bed_z" default="0.25"/>
+  <xacro:arg name="v_xy" default="5.0"/>     <!-- joint velocity limits [m/s], see below -->
+  <xacro:arg name="v_z" default="0.2"/>
+  <xacro:arg name="v_e" default="1.2"/>
 
   <!-- Build volume and machine dimensions [m] -->
-  <xacro:property name="bx" value="0.25"/>
-  <xacro:property name="by" value="0.25"/>
-  <xacro:property name="bz" value="0.25"/>
+  <xacro:property name="bx" value="$(arg bed_x)"/>
+  <xacro:property name="by" value="$(arg bed_y)"/>
+  <xacro:property name="bz" value="$(arg bed_z)"/>
   <xacro:property name="bed_top" value="0.10"/>   <!-- bed surface height above the floor -->
-  <xacro:property name="fw" value="0.22"/>        <!-- frame half-width (post centres) -->
-  <xacro:property name="fh" value="0.62"/>        <!-- frame height -->
+  <xacro:property name="fw" value="${max(bx, by)/2 + 0.095}"/>  <!-- frame half-width (post centres) -->
+  <xacro:property name="fh" value="${bed_top + bz + 0.27}"/>    <!-- frame height -->
   <xacro:property name="prof" value="0.02"/>      <!-- 20x20 extrusion profile -->
   <xacro:property name="rail_z" value="0.085"/>   <!-- gantry rail height above the nozzle tip -->
   <!-- Joint velocity limits [m/s]. The machine's real speeds are enforced by the G-code
-       planner (gcode_player max_speed_*: 500 / 20 / 120 mm/s). These are ~10x higher on
-       purpose: Gazebo's controller reaches each 50 Hz setpoint in one 2 ms physics step,
-       and a tighter limit makes that axis trail the others within a setpoint period
-       (with v_z = 0.02 the first bead of a layer started 0.1 mm above the layer). -->
-  <xacro:property name="v_xy" value="1.0"/>
-  <xacro:property name="v_z" value="0.2"/>
+       planner (gcode_player max_speed_*, default 500 / 20 / 120 mm/s). These are 10x
+       higher on purpose: Gazebo's controller then reaches each 50 Hz setpoint in one 2 ms
+       physics step, while a tighter limit makes that axis trail the others within a
+       setpoint period (with v_z = 0.02 the first bead of a layer started 0.1 mm high). -->
+  <xacro:property name="v_xy" value="$(arg v_xy)"/>
+  <xacro:property name="v_z" value="$(arg v_z)"/>
+  <xacro:property name="v_e" value="$(arg v_e)"/>
 
   <material name="frame"><color rgba="0.20 0.20 0.22 1"/></material>
   <material name="alu"><color rgba="0.72 0.73 0.76 1"/></material>
@@ -180,7 +189,7 @@
     <child link="filament"/>
     <origin xyz="${fw+0.031} 0 ${fh-0.08}" rpy="0 0 0"/>   <!-- in the extruder -->
     <axis xyz="0 1 0"/>
-    <limit lower="-1000" upper="1000" effort="100" velocity="1.2"/>
+    <limit lower="-1000" upper="1000" effort="100" velocity="${v_e}"/>
   </joint>
 
   <link name="filament">
@@ -190,15 +199,15 @@
   <!-- ===================== Gazebo (gz-sim) ===================== -->
   <xacro:if value="$(arg gazebo)">
     <!-- Velocity-command mode moves the joint onto the setpoint each step (capped at
-         cmd_max), so the head tracks the G-code player with ~no lag. -->
-    <xacro:macro name="gz_axis" params="axis">
+         cmd_max = the joint velocity limit), so the head tracks the G-code player. -->
+    <xacro:macro name="gz_axis" params="axis v">
       <plugin filename="gz-sim-joint-position-controller-system"
               name="gz::sim::systems::JointPositionController">
         <joint_name>${axis}_joint</joint_name>
         <topic>/printer/joint_cmd/${axis}</topic>
         <use_velocity_commands>true</use_velocity_commands>
-        <cmd_max>1.0</cmd_max>
-        <cmd_min>-1.0</cmd_min>
+        <cmd_max>${v}</cmd_max>
+        <cmd_min>${-v}</cmd_min>
       </plugin>
     </xacro:macro>
 
@@ -208,10 +217,10 @@
         <topic>/printer/joint_states</topic>
         <update_rate>100</update_rate>   <!-- not every 2 ms step: keeps ROS nodes light -->
       </plugin>
-      <xacro:gz_axis axis="x"/>
-      <xacro:gz_axis axis="y"/>
-      <xacro:gz_axis axis="z"/>
-      <xacro:gz_axis axis="e"/>
+      <xacro:gz_axis axis="x" v="${v_xy}"/>
+      <xacro:gz_axis axis="y" v="${v_xy}"/>
+      <xacro:gz_axis axis="z" v="${v_z}"/>
+      <xacro:gz_axis axis="e" v="${v_e}"/>
     </gazebo>
 
     <!-- Lead-screw Z and belt XY axes hold position whatever the load, so gravity on the

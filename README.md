@@ -18,6 +18,7 @@ the image.
 ./run.sh gazebo          # the same printer simulated in Gazebo Harmonic, plus RViz
 ./run.sh view            # URDF viewer with joint sliders
 ./run.sh --gcode ~/prints/part.gcode          # play your own sliced file
+./run.sh --printer my_printer.cfg             # simulate your own printer (see below)
 ./run.sh lite time_scale:=3                   # 3x faster playback
 ./run.sh exec ros2 topic echo /printer/nozzle_cmd   # look inside a running sim
 ./run.sh --help
@@ -35,6 +36,28 @@ and rebuilt incrementally on every start, so editing code never needs an image r
 
 Developed on a laptop with an Intel HD 620, 4 threads and Ubuntu 24.04 on Wayland. RViz renders on
 the iGPU through `/dev/dri`, and with the NVIDIA container runtime `run.sh` uses `--gpus all`.
+
+## Your own printer
+
+The printer's build volume, axis speed caps, nozzle and filament diameters come from a
+profile. The frame, joint limits and G-code playback all follow it.
+
+- **Bambu Studio, OrcaSlicer or PrusaSlicer:** slice anything for your printer, export the plain
+  G-code (in Bambu Studio: Export G-code, not the `.gcode.3mf`), and run
+  `./run.sh --gcode part.gcode`. Sliced G-code carries the printer settings, so the sim reads them
+  from there. It works for stock and custom printers alike.
+- **Any other printer:** copy
+  [`config/printer_example.cfg`](ros2_ws/src/fff_printer_sim/config/printer_example.cfg),
+  change the numbers, then run `./run.sh --printer my_printer.cfg --gcode part.gcode`.
+- `--printer` also takes a G-code sliced for another printer, a slicer preset `.json`, or
+  `project_settings.config` from inside a `.3mf` project. A preset that inherits from another
+  only holds its overrides, so missing values keep the defaults.
+
+The launch log prints what was loaded, for example
+`printer: bed 180 x 180 x 180 mm, max speed xy 500 z 12 e 30 mm/s, ...`. With no profile, the sim
+uses a generic 250 mm printer. Every printer is drawn as the same fixed-bed gantry, scaled to its
+bed. CoreXY and bed-slinger motion are not modelled, which doesn't change the nozzle path relative
+to the bed.
 
 ## What is simulated
 
@@ -68,8 +91,9 @@ G-code ──> gcode_player ──/printer/joint_cmd/{x,y,z,e}──> Gazebo joi
   reheating and no latent heat. It holds the slot where the real-time reduced-order model will go.
   Material parameters are ROS parameters, with PLA defaults.
 
-Checked in both modes: the sample tower deposits 107.9–108.0 mm³ against the 108.0 mm³ the
-G-code feeds, on exactly 15 layer heights.
+Checked in both modes: the sample tower deposits 108.0 mm³ against the 108.0 mm³ the G-code
+feeds, on exactly 15 layer heights. This holds for the default printer, a 180 mm printer read from
+a Bambu-style G-code header, and a 300 × 200 × 400 mm custom profile.
 
 ## Interface for the thermo-fluid layers
 
@@ -90,7 +114,8 @@ docker/Dockerfile               BASE=lite-base | gazebo-base (ROS 2 Jazzy, Gazeb
 docker/entrypoint.sh            colcon build + source, then run the command
 ros2_ws/src/fff_msgs            NozzleState.msg
 ros2_ws/src/fff_printer_description   URDF/xacro, RViz config, view launch
-ros2_ws/src/fff_printer_sim     nodes, launch files, Gazebo world, bridge config, sample G-code
+ros2_ws/src/fff_printer_sim     nodes, launch files, Gazebo world, bridge config, sample G-code,
+                                printer profiles (printer.py, config/printer_example.cfg)
 ```
 
 Sample G-code: `square_tower.gcode` (20 mm single-wall square, 15 layers, about 40 s) and
@@ -115,8 +140,8 @@ These Gazebo Harmonic behaviours are handled in the code:
   `--net host`, the spawner never finds the world.
 - **Gravity is off on the moving gantry links.** With gravity on, DART never applied the velocity
   command to the vertical axis. Lead-screw Z and belt X/Y axes hold position anyway.
-- **Joint velocity limits in the URDF are about 10× the machine's real speeds.** The planner enforces
-  the real ones. With tight limits, one axis trailed the others within a setpoint period.
+- **Joint velocity limits in the URDF are 10× the profile's speed caps.** The planner enforces the
+  real caps. With tight limits, one axis trailed the others within a setpoint period.
 - **Gazebo's 500 Hz `/clock` is republished at 100 Hz** (`topic_tools throttle`) to keep the Python
   nodes light.
 

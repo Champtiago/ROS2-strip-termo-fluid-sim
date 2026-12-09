@@ -38,6 +38,11 @@ def test_feed_edges_mark_extrusion_on_and_off():
     assert prog.feed_edges == pytest.approx([line1.t0, lift.t0])
 
 
+def test_only_the_part_fan_counts():
+    prog = gcode.parse('M106 P2 S255\nG1 X1 E1\nM106 P1 S51\nG1 X2 E2')
+    assert [m.fan for m in prog.moves] == pytest.approx([0.0, 0.2])
+
+
 def test_relative_extrusion_retract_and_end():
     prog = gcode.parse('M83\nG1 X5 E0.5 F600\nG1 E-1 F1800\nG92 E0\nG1 X0 E0.5')
     assert [m.e for m in prog.moves] == pytest.approx([0.5, -1.0, 0.5])

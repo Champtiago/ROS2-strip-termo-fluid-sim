@@ -18,6 +18,10 @@ Modes
 
 Options
   --gcode FILE    play your own G-code (its folder is mounted read-only)
+  --printer FILE  your printer: a key = value file (copy
+                  ros2_ws/src/fff_printer_sim/config/printer_example.cfg), G-code sliced by
+                  Bambu Studio / OrcaSlicer / PrusaSlicer, or a slicer preset .json.
+                  Default: read from the --gcode file, else a generic 250 mm printer.
   --headless      no windows (RViz off, Gazebo server only)
   --software-gl   force Mesa software rendering if the GPU path fails
   --rebuild       rebuild the Docker image first
@@ -45,12 +49,15 @@ if [[ $mode == exec ]]; then
     exec docker exec "${tty[@]}" "$NAME" bash -ic "$*"
 fi
 
-headless=0 software=0 rebuild=0 gcode="" launch_args=()
+headless=0 software=0 rebuild=0 gcode="" printer="" launch_args=()
 while [[ $# -gt 0 ]]; do
     case $1 in
         --gcode)
             [[ $# -ge 2 && -f $2 ]] || { echo "--gcode needs an existing file" >&2; exit 2; }
             gcode=$(realpath "$2"); shift ;;
+        --printer)
+            [[ $# -ge 2 && -f $2 ]] || { echo "--printer needs an existing file" >&2; exit 2; }
+            printer=$(realpath "$2"); shift ;;
         --headless) headless=1 ;;
         --software-gl) software=1 ;;
         --rebuild) rebuild=1 ;;
@@ -121,6 +128,10 @@ fi
 if [[ -n $gcode ]]; then
     args+=(-v "$(dirname "$gcode"):/gcode:ro")
     launch_args+=("gcode:=/gcode/$(basename "$gcode")")
+fi
+if [[ -n $printer ]]; then
+    args+=(-v "$(dirname "$printer"):/printer:ro")
+    launch_args+=("printer:=/printer/$(basename "$printer")")
 fi
 
 if [[ $headless == 1 ]]; then

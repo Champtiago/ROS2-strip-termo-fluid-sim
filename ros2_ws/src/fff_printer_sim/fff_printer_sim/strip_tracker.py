@@ -96,23 +96,29 @@ class StripTracker(Node):
             # Not feeding. A retract or a real travel ends the bead; a short dry step is
             # kept (one tick's setpoints can reach Gazebo in different physics steps).
             self.dry += step
-            if self.dry > self.max_dry_gap or e < self.e_max - 1e-9:
+            if self.laying and (self.dry > self.max_dry_gap or e < self.e_max - 1e-9):
+                self.lay(self.fed_tip)    # bead ends where the feed stopped, tail included
                 self.laying = False
             return
         self.dry = 0.0
         if not self.laying:   # the player puts a sample on the feed edge: the bead starts there
             self.laying, self.last, self.volume = True, prev, 0.0
+        self.fed_tip = tip
         fil_d = (self.state.filament_diameter or 1.75) * 1e-3
         self.volume += fed * math.pi * fil_d ** 2 / 4.0
+        if np.linalg.norm(tip - self.last) >= self.min_segment:
+            self.lay(tip)
+
+    def lay(self, tip):
+        """Deposit the volume fed since self.last as one bead segment self.last -> tip."""
         length = float(np.linalg.norm(tip - self.last))
-        if length < self.min_segment:
-            return
-        nozzle = (self.state.nozzle_diameter or 0.4) * 1e-3
-        layer_h = (self.state.layer_height or self.default_layer_h) * 1e-3
-        w = min(max(self.volume / (length * layer_h), 0.5 * nozzle), 3.0 * nozzle)
-        self.t_hot = self.state.nozzle_temperature_target or self.t_default
-        self.append(self.last, tip, self.t_hot,
-                    (w + 2 * layer_h) / (self.rho * self.cp * w * layer_h), w)
+        if length > 1e-9:
+            nozzle = (self.state.nozzle_diameter or 0.4) * 1e-3
+            layer_h = (self.state.layer_height or self.default_layer_h) * 1e-3
+            w = min(max(self.volume / (length * layer_h), 0.5 * nozzle), 3.0 * nozzle)
+            self.t_hot = self.state.nozzle_temperature_target or self.t_default
+            self.append(self.last, tip, self.t_hot,
+                        (w + 2 * layer_h) / (self.rho * self.cp * w * layer_h), w)
         self.deposited += self.volume
         self.last, self.volume = tip, 0.0
 

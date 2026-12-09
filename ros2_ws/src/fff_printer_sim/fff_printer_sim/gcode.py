@@ -178,7 +178,7 @@ def parse(text, max_speed_xy=500.0, max_speed_z=20.0, max_speed_e=120.0,
             nozzle_t = args.get('S', nozzle_t)
         elif cmd in ('M140', 'M190'):
             bed_t = args.get('S', bed_t)
-        elif cmd == 'M106':
+        elif cmd == 'M106' and args.get('P', 0) <= 1:   # P2/P3: Bambu aux/chamber fans
             fan = min(max(args.get('S', 255.0) / 255.0, 0.0), 1.0)
         elif cmd == 'M107':
             fan = 0.0
