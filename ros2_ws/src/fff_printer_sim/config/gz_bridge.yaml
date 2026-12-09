@@ -1,0 +1,38 @@
+# ros_gz_bridge topics. The joint topics are set by the gz plugins in the URDF (gazebo:=true).
+# Gazebo publishes its clock every physics step (500 Hz); gazebo.launch.py republishes
+# it as /clock at 100 Hz so every use_sim_time Python node is not woken 500 times a second.
+- ros_topic_name: /gz/clock
+  gz_topic_name: /clock
+  ros_type_name: rosgraph_msgs/msg/Clock
+  gz_type_name: gz.msgs.Clock
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /joint_states
+  gz_topic_name: /printer/joint_states
+  ros_type_name: sensor_msgs/msg/JointState
+  gz_type_name: gz.msgs.Model
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /printer/joint_cmd/x
+  gz_topic_name: /printer/joint_cmd/x
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /printer/joint_cmd/y
+  gz_topic_name: /printer/joint_cmd/y
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /printer/joint_cmd/z
+  gz_topic_name: /printer/joint_cmd/z
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ
+
+- ros_topic_name: /printer/joint_cmd/e
+  gz_topic_name: /printer/joint_cmd/e
+  ros_type_name: std_msgs/msg/Float64
+  gz_type_name: gz.msgs.Double
+  direction: ROS_TO_GZ

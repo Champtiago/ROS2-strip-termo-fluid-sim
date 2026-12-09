@@ -1,0 +1,235 @@
+<?xml version="1.0"?>
+<!--
+  Generic fixed-bed Cartesian FFF printer (gantry moves in Z, Y and X; the bed never moves,
+  so a deposited strip stays put in the world frame).
+
+  Convention: with all joints at 0 the nozzle tip sits on the bed at the front-left corner
+  of the build volume (frame print_origin). Joint values are G-code coordinates in metres:
+      nozzle_tip = print_origin + (x_joint, y_joint, z_joint)
+  e_joint is the filament feed of a Bowden extruder on the frame (cumulative filament
+  pushed, metres): an axis like the others, so extrusion and motion come out of the same
+  simulation step. It hangs off the static frame, not the carriage, so gantry jumps in
+  Gazebo cannot disturb it.
+
+  Primitives only (no meshes), so it loads in RViz and Gazebo without resource paths.
+  xacro args:  gazebo:=true  adds the gz-sim joint controller / joint state plugins.
+               bed_x/y/z, v_xy/z/e  printer size and speeds; the launch files set them from
+               a printer profile (fff_printer_sim/printer.py). The frame scales with the bed.
+-->
+<robot name="fff_printer" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="gazebo" default="false"/>
+  <xacro:arg name="bed_x" default="0.25"/>   <!-- build volume [m] -->
+  <xacro:arg name="bed_y" default="0.25"/>
+  <xacro:arg name="bed_z" default="0.25"/>
+  <xacro:arg name="v_xy" default="5.0"/>     <!-- joint velocity limits [m/s], see below -->
+  <xacro:arg name="v_z" default="0.2"/>
+  <xacro:arg name="v_e" default="1.2"/>
+
+  <!-- Build volume and machine dimensions [m] -->
+  <xacro:property name="bx" value="$(arg bed_x)"/>
+  <xacro:property name="by" value="$(arg bed_y)"/>
+  <xacro:property name="bz" value="$(arg bed_z)"/>
+  <xacro:property name="bed_top" value="0.10"/>   <!-- bed surface height above the floor -->
+  <xacro:property name="fw" value="${max(bx, by)/2 + 0.095}"/>  <!-- frame half-width (post centres) -->
+  <xacro:property name="fh" value="${bed_top + bz + 0.27}"/>    <!-- frame height -->
+  <xacro:property name="prof" value="0.02"/>      <!-- 20x20 extrusion profile -->
+  <xacro:property name="rail_z" value="0.085"/>   <!-- gantry rail height above the nozzle tip -->
+  <!-- Joint velocity limits [m/s]. The machine's real speeds are enforced by the G-code
+       planner (gcode_player max_speed_*, default 500 / 20 / 120 mm/s). These are 10x
+       higher on purpose: Gazebo's controller then reaches each 50 Hz setpoint in one 2 ms
+       physics step, while a tighter limit makes that axis trail the others within a
+       setpoint period (with v_z = 0.02 the first bead of a layer started 0.1 mm high). -->
+  <xacro:property name="v_xy" value="$(arg v_xy)"/>
+  <xacro:property name="v_z" value="$(arg v_z)"/>
+  <xacro:property name="v_e" value="$(arg v_e)"/>
+
+  <material name="frame"><color rgba="0.20 0.20 0.22 1"/></material>
+  <material name="alu"><color rgba="0.72 0.73 0.76 1"/></material>
+  <material name="bed"><color rgba="0.10 0.10 0.10 1"/></material>
+  <material name="steel"><color rgba="0.55 0.55 0.58 1"/></material>
+  <material name="carriage"><color rgba="0.90 0.45 0.10 1"/></material>
+  <material name="heater"><color rgba="0.80 0.15 0.10 1"/></material>
+  <material name="brass"><color rgba="0.85 0.65 0.20 1"/></material>
+  <material name="fan"><color rgba="0.12 0.12 0.14 1"/></material>
+
+  <xacro:macro name="vbox" params="size xyz mat">
+    <visual>
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry><box size="${size}"/></geometry>
+      <material name="${mat}"/>
+    </visual>
+  </xacro:macro>
+
+  <xacro:macro name="vcyl" params="r l xyz mat">
+    <visual>
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry><cylinder radius="${r}" length="${l}"/></geometry>
+      <material name="${mat}"/>
+    </visual>
+  </xacro:macro>
+
+  <xacro:macro name="box_inertial" params="m x y z xyz">
+    <inertial>
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <mass value="${m}"/>
+      <inertia ixx="${m*(y*y+z*z)/12}" ixy="0" ixz="0"
+               iyy="${m*(x*x+z*z)/12}" iyz="0" izz="${m*(x*x+y*y)/12}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!-- ===================== static frame + bed ===================== -->
+  <link name="world"/>
+  <joint name="world_fixed" type="fixed">
+    <parent link="world"/>
+    <child link="base_link"/>
+  </joint>
+
+  <link name="base_link">
+    <!-- posts -->
+    <xacro:vbox size="${prof} ${prof} ${fh}" xyz="${fw} ${fw} ${fh/2}" mat="frame"/>
+    <xacro:vbox size="${prof} ${prof} ${fh}" xyz="${-fw} ${fw} ${fh/2}" mat="frame"/>
+    <xacro:vbox size="${prof} ${prof} ${fh}" xyz="${fw} ${-fw} ${fh/2}" mat="frame"/>
+    <xacro:vbox size="${prof} ${prof} ${fh}" xyz="${-fw} ${-fw} ${fh/2}" mat="frame"/>
+    <!-- bottom and top rings -->
+    <xacro:vbox size="${2*fw} ${prof} ${prof}" xyz="0 ${fw} ${prof/2}" mat="frame"/>
+    <xacro:vbox size="${2*fw} ${prof} ${prof}" xyz="0 ${-fw} ${prof/2}" mat="frame"/>
+    <xacro:vbox size="${prof} ${2*fw} ${prof}" xyz="${fw} 0 ${prof/2}" mat="frame"/>
+    <xacro:vbox size="${prof} ${2*fw} ${prof}" xyz="${-fw} 0 ${prof/2}" mat="frame"/>
+    <xacro:vbox size="${2*fw} ${prof} ${prof}" xyz="0 ${fw} ${fh-prof/2}" mat="frame"/>
+    <xacro:vbox size="${2*fw} ${prof} ${prof}" xyz="0 ${-fw} ${fh-prof/2}" mat="frame"/>
+    <xacro:vbox size="${prof} ${2*fw} ${prof}" xyz="${fw} 0 ${fh-prof/2}" mat="frame"/>
+    <xacro:vbox size="${prof} ${2*fw} ${prof}" xyz="${-fw} 0 ${fh-prof/2}" mat="frame"/>
+    <!-- Z lead screws -->
+    <xacro:vcyl r="0.004" l="${fh-2*prof}" xyz="${fw} 0 ${fh/2}" mat="steel"/>
+    <xacro:vcyl r="0.004" l="${fh-2*prof}" xyz="${-fw} 0 ${fh/2}" mat="steel"/>
+    <!-- Bowden extruder (NEMA 17) on the right post -->
+    <xacro:vbox size="0.042 0.042 0.042" xyz="${fw+0.031} 0 ${fh-0.08}" mat="fan"/>
+    <!-- bed pedestal and heated bed -->
+    <xacro:vbox size="0.16 0.16 ${bed_top-prof-0.008}" xyz="0 0 ${(bed_top-0.008+prof)/2}" mat="frame"/>
+    <xacro:vbox size="${bx+0.02} ${by+0.02} 0.006" xyz="0 0 ${bed_top-0.003}" mat="bed"/>
+    <xacro:box_inertial m="8.0" x="${2*fw}" y="${2*fw}" z="${fh}" xyz="0 0 ${fh/3}"/>
+  </link>
+
+  <!-- G-code origin: front-left corner of the build volume, on the bed surface -->
+  <link name="print_origin"/>
+  <joint name="print_origin_fixed" type="fixed">
+    <parent link="base_link"/>
+    <child link="print_origin"/>
+    <origin xyz="${-bx/2} ${-by/2} ${bed_top}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ===================== Z: gantry frame (two Y rails) ===================== -->
+  <joint name="z_joint" type="prismatic">
+    <parent link="base_link"/>
+    <child link="z_gantry"/>
+    <origin xyz="0 0 ${bed_top}" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="0" upper="${bz}" effort="2000" velocity="${v_z}"/>
+  </joint>
+
+  <link name="z_gantry">
+    <xacro:vbox size="${prof} ${2*fw-prof} ${prof}" xyz="${fw-0.03} 0 ${rail_z}" mat="alu"/>
+    <xacro:vbox size="${prof} ${2*fw-prof} ${prof}" xyz="${-(fw-0.03)} 0 ${rail_z}" mat="alu"/>
+    <!-- lead-screw nut blocks -->
+    <xacro:vbox size="0.035 0.05 0.04" xyz="${fw-0.01} 0 ${rail_z}" mat="carriage"/>
+    <xacro:vbox size="0.035 0.05 0.04" xyz="${-(fw-0.01)} 0 ${rail_z}" mat="carriage"/>
+    <xacro:box_inertial m="2.0" x="${2*fw}" y="${2*fw}" z="0.04" xyz="0 0 ${rail_z}"/>
+  </link>
+
+  <!-- ===================== Y: X-beam riding on the Y rails ===================== -->
+  <joint name="y_joint" type="prismatic">
+    <parent link="z_gantry"/>
+    <child link="y_carriage"/>
+    <origin xyz="0 ${-by/2} 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0" upper="${by}" effort="500" velocity="${v_xy}"/>
+  </joint>
+
+  <link name="y_carriage">
+    <xacro:vbox size="${2*(fw-0.03)} 0.03 0.025" xyz="0 0 ${rail_z+0.02}" mat="alu"/>
+    <xacro:vbox size="0.04 0.05 0.03" xyz="${fw-0.03} 0 ${rail_z+0.02}" mat="carriage"/>
+    <xacro:vbox size="0.04 0.05 0.03" xyz="${-(fw-0.03)} 0 ${rail_z+0.02}" mat="carriage"/>
+    <xacro:box_inertial m="0.8" x="${2*fw}" y="0.05" z="0.03" xyz="0 0 ${rail_z+0.02}"/>
+  </link>
+
+  <!-- ===================== X: print head (frame origin = nozzle tip) ===================== -->
+  <joint name="x_joint" type="prismatic">
+    <parent link="y_carriage"/>
+    <child link="x_carriage"/>
+    <origin xyz="${-bx/2} 0 0" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <limit lower="0" upper="${bx}" effort="500" velocity="${v_xy}"/>
+  </joint>
+
+  <link name="x_carriage">
+    <!-- carriage block wrapping the X beam -->
+    <xacro:vbox size="0.06 0.05 0.05" xyz="0 0 ${rail_z+0.02}" mat="carriage"/>
+    <xacro:vbox size="0.045 0.006 0.06" xyz="0 0.0145 0.055" mat="carriage"/>
+    <!-- hot end, bottom to top: nozzle tip, nozzle hex, heater block, heat break, heat sink -->
+    <xacro:vcyl r="0.0012" l="0.002" xyz="0 0 0.001" mat="brass"/>
+    <xacro:vcyl r="0.0035" l="0.005" xyz="0 0 0.0045" mat="brass"/>
+    <xacro:vbox size="0.020 0.016 0.011" xyz="0.003 0 0.0125" mat="heater"/>
+    <xacro:vcyl r="0.0035" l="0.008" xyz="0 0 0.022" mat="steel"/>
+    <xacro:vcyl r="0.0115" l="0.026" xyz="0 0 0.039" mat="alu"/>
+    <!-- part-cooling fan -->
+    <xacro:vbox size="0.035 0.012 0.035" xyz="0 -0.03 0.03" mat="fan"/>
+    <xacro:box_inertial m="0.35" x="0.06" y="0.05" z="0.1" xyz="0 0 0.05"/>
+  </link>
+
+  <link name="nozzle_tip"/>
+  <joint name="nozzle_tip_fixed" type="fixed">
+    <parent link="x_carriage"/>
+    <child link="nozzle_tip"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ===================== E: Bowden filament feed (no visual) ===================== -->
+  <joint name="e_joint" type="prismatic">
+    <parent link="base_link"/>
+    <child link="filament"/>
+    <origin xyz="${fw+0.031} 0 ${fh-0.08}" rpy="0 0 0"/>   <!-- in the extruder -->
+    <axis xyz="0 1 0"/>
+    <limit lower="-1000" upper="1000" effort="100" velocity="${v_e}"/>
+  </joint>
+
+  <link name="filament">
+    <xacro:box_inertial m="0.01" x="0.01" y="0.01" z="0.01" xyz="0 0 0"/>
+  </link>
+
+  <!-- ===================== Gazebo (gz-sim) ===================== -->
+  <xacro:if value="$(arg gazebo)">
+    <!-- Velocity-command mode moves the joint onto the setpoint each step (capped at
+         cmd_max = the joint velocity limit), so the head tracks the G-code player. -->
+    <xacro:macro name="gz_axis" params="axis v">
+      <plugin filename="gz-sim-joint-position-controller-system"
+              name="gz::sim::systems::JointPositionController">
+        <joint_name>${axis}_joint</joint_name>
+        <topic>/printer/joint_cmd/${axis}</topic>
+        <use_velocity_commands>true</use_velocity_commands>
+        <cmd_max>${v}</cmd_max>
+        <cmd_min>${-v}</cmd_min>
+      </plugin>
+    </xacro:macro>
+
+    <gazebo>
+      <plugin filename="gz-sim-joint-state-publisher-system"
+              name="gz::sim::systems::JointStatePublisher">
+        <topic>/printer/joint_states</topic>
+        <update_rate>100</update_rate>   <!-- not every 2 ms step: keeps ROS nodes light -->
+      </plugin>
+      <xacro:gz_axis axis="x" v="${v_xy}"/>
+      <xacro:gz_axis axis="y" v="${v_xy}"/>
+      <xacro:gz_axis axis="z" v="${v_z}"/>
+      <xacro:gz_axis axis="e" v="${v_e}"/>
+    </gazebo>
+
+    <!-- Lead-screw Z and belt XY axes hold position whatever the load, so gravity on the
+         moving gantry is switched off. Required, not cosmetic: with gravity on, DART never
+         applies the velocity command to z_joint and the gantry stays on its lower limit
+         (seen with Gazebo Harmonic 8.x / gz-physics 7). The rest of the world keeps gravity. -->
+    <gazebo reference="z_gantry"><gravity>false</gravity></gazebo>
+    <gazebo reference="y_carriage"><gravity>false</gravity></gazebo>
+    <gazebo reference="x_carriage"><gravity>false</gravity></gazebo>
+    <gazebo reference="filament"><gravity>false</gravity></gazebo>
+  </xacro:if>
+</robot>
