@@ -1,6 +1,4 @@
 FoamFile { format ascii; class uniformDimensionedVectorField; object g; }
 dimensions [0 1 -2 0 0 0 0];
-// ponytail: gravity off. For a 0.2 mm strand rho*g*h (~2 Pa) is ~1e-4 of the viscous stress, but its
-// imperfectly balanced hydrostatic step at the PLA/air interface drives ~1 m/s fake air currents
-// that cut the time step ~25x. Set (0 0 -9.81) for tall or slow, sagging deposits.
+// gravity off, see README
 value (0 0 0);

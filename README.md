@@ -30,6 +30,7 @@ the image.
 ./run.sh exec ros2 topic echo /printer/nozzle_cmd   # look inside a running sim
 ./run.sh exec ros2 param set /strip_tracker color_by weld   # colour by weld (or crystallinity)
 ./run.sh foam                                 # offline CFD of the single-strip reference case
+./run.sh lab                                  # one vertical PLA strand, drag a heater and a cooler
 ./run.sh --help
 ```
 
@@ -128,6 +129,52 @@ Not modelled yet:
 - latent heat of crystallization;
 - the pressure-advance lag between filament feed and melt outflow;
 - flow-induced disentanglement.
+
+## Strand lab (`./run.sh lab`)
+
+One vertical PLA strand (30 mm long, 0.4 mm across, 60 segments) with a heat source and a cooling
+jet. Drag any of three handles in RViz with the Interact tool:
+- **red ball:** the heat source, hot gas at 250 °C;
+- **blue ball:** the cooling jet, 20 °C;
+- **grey block:** the strand's base.
+
+All three move independently: move the points along the strand, or the strand past the points.
+The translucent halos show each point's reach. Every segment heats, softens, melts, cools,
+crystallizes and hardens from where the points are:
+
+| Colour (`color_by state`, default) | Meaning |
+|---|---|
+| red | liquid, above the melting point (155 °C) |
+| orange | rubbery, between Tg (60 °C) and the melting point |
+| blue | glassy, hardened below Tg |
+
+`color_by` can also be `temperature` or `crystallinity`. The label shows the temperature range,
+where the hottest point is, the segment counts per state, and peak crystallinity.
+
+```bash
+./run.sh exec ros2 param set /strand_lab heater_z 0.01        # heat source 10 mm up the strand
+./run.sh exec ros2 param set /strand_lab heater_temperature 300.0
+./run.sh exec ros2 param set /strand_lab cooler_h 0.0         # cooling jet off
+./run.sh exec ros2 param set /strand_lab strand_x 0.005       # move the strand instead
+./run.sh exec ros2 param set /strand_lab reset 210.0          # re-melt the whole strand
+./run.sh exec ros2 param set /strand_lab time_scale 5.0       # run 5x faster
+```
+
+The model is `physics.Rod`, one lumped node per segment:
+- conduction along the strand, with insulated ends;
+- radiation, and still air (`h_free`);
+- for each point: gas at `<point>_temperature` blowing with coefficient `<point>_h`, falling off with
+  distance as a Gaussian of `<point>_radius`;
+- the same Nakamura crystallization as the strip, with crystals melting again above the melting
+  point.
+
+Every PLA value is a parameter, as in `strip_tracker`. The size and number of segments are read at
+start.
+
+Limits:
+- **No mechanics.** A liquid stretch doesn't sag, drip or neck; that needs the CFD layer.
+- **One temperature per segment.** At 0.4 mm the core and the surface are within a few kelvin, but
+  thicker strands would need a radial model.
 
 ## Offline truth solver (`./run.sh foam`)
 
@@ -241,7 +288,8 @@ ros2_ws/src/fff_msgs            NozzleState.msg
 ros2_ws/src/fff_printer_description   URDF/xacro, RViz config, view launch
 ros2_ws/src/fff_printer_sim     nodes, launch files, Gazebo world, bridge config, sample G-code,
                                 printer profiles (printer.py, config/printer_example.cfg),
-                                real-time physics (physics.py), OpenFOAM strand case (foam/)
+                                real-time physics (physics.py), strand lab (strand_lab.py,
+                                launch/lab.launch.py, rviz/strand_lab.rviz), OpenFOAM strand case (foam/)
 ros2_ws/foam_runs/              CFD results (not in git)
 ```
 

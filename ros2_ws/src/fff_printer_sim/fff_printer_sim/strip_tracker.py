@@ -1,19 +1,15 @@
-"""Deposited-strip tracker: bead geometry from the printer, physics from physics.py.
+"""Deposited-strip tracker.
 
-Records the bead from /joint_states: nozzle tip = print_origin + (x, y, z) joints and
-filament fed = e joint, both from the same step (Gazebo physics, or the player in lite),
-so motion and extrusion can never drift apart. Each segment is mass-conserving:
+Builds the bead from /joint_states: nozzle tip = print_origin + (x, y, z) joints, filament
+fed = e joint. Segment width conserves volume:
 
-    width w = filament volume fed over the segment / (segment length * layer height)
+    w = filament volume fed over the segment / (segment length * layer height)
 
-Each segment is laid at the hot end's melt exit temperature for the commanded flow, then
-evolves in physics.Strip: fan/air convection, radiation, conduction to the bed or the
-strand below (reheating it), crystallization and weld healing. Layer height, flow,
-temperatures and fan come from /printer/nozzle_cmd. Material and hot-end parameters are
-ROS parameters named as in physics.PLA / physics.HOTEND (illustrative PLA defaults).
+Each segment starts at the hot end's melt exit temperature and then evolves in
+physics.Strip. Layer height, flow, temperatures and fan come from /printer/nozzle_cmd.
+Material and hot-end parameters are ROS parameters named as in physics.PLA / physics.HOTEND.
 
-Publishes /strip/markers (visualization_msgs/MarkerArray), coloured by parameter color_by
-(changeable at run time: ros2 param set /strip_tracker color_by weld):
+Publishes /strip/markers (visualization_msgs/MarkerArray), coloured by parameter color_by:
   temperature   : red -> yellow above Tg (soft), blue below Tg (glassy)
   weld          : red (no healing) -> green (fully healed bond to the strand below)
   crystallinity : red (amorphous) -> green (cryst_max)
@@ -50,10 +46,7 @@ class StripTracker(Node):
         self.t_amb = p('ambient_temperature', 25.0)   # degC
         self.t_default = p('default_nozzle_temperature', 210.0)
         p('color_by', 'temperature')                  # temperature | weld | crystallinity
-        # Melt leaving the hot end was heated over seconds: the melt model sees the commanded
-        # flow averaged over this time, so retract/unretract spikes do not reach it.
-        # ponytail: fixed time constant; the true one is the melt-zone residence time V/Q.
-        self.melt_tau = p('melt_time_constant', 2.0)  # s
+        self.melt_tau = p('melt_time_constant', 2.0)  # s, flow averaging for the melt model
         self.q_avg, self.t_state = 0.0, None          # averaged flow [mm3/s], last stamp [s]
         rate = p('publish_rate', 4.0)
         self.m = {k: p(k, v) for k, v in physics.PLA.items()}
@@ -97,22 +90,20 @@ class StripTracker(Node):
         e = q['e_joint']
         if self.e_max is None:
             self.e_max, self.prev_tip = e, tip
-        # Only filament beyond the high-water mark leaves the nozzle: an unretract just
-        # refills what the retract pulled back.
+        # only filament past the high-water mark leaves the nozzle (an unretract refills it)
         fed = max(0.0, e - self.e_max)
         self.e_max = max(self.e_max, e)
         prev, self.prev_tip = self.prev_tip, tip
         step = float(np.linalg.norm(tip - prev))
         if fed <= 1e-12 or self.state is None:
-            # Not feeding. A retract or a real travel ends the bead; a short dry step is
-            # kept (one tick's setpoints can reach Gazebo in different physics steps).
+            # not feeding: a retract or a travel longer than max_dry_gap ends the bead
             self.dry += step
             if self.laying and (self.dry > self.max_dry_gap or e < self.e_max - 1e-9):
                 self.lay(self.fed_tip)    # bead ends where the feed stopped, tail included
                 self.laying = False
             return
         self.dry = 0.0
-        if not self.laying:   # the player puts a sample on the feed edge: the bead starts there
+        if not self.laying:   # bead starts at the feed edge
             self.laying, self.last, self.volume = True, prev, 0.0
         self.fed_tip = tip
         fil_d = (self.state.filament_diameter or 1.75) * 1e-3
@@ -180,8 +171,7 @@ class StripTracker(Node):
         line.header.frame_id, line.header.stamp = self.frame, stamp
         line.pose.orientation.w = 1.0
         line.scale.x = max(float(np.mean(st.w[:st.n])), self.min_display_width)
-        # Rebuild colours only from the oldest segment whose value moved since it was
-        # coloured (settled segments keep theirs): cheap even for long prints.
+        # recolour from the oldest segment whose value changed
         mode = self.get_parameter('color_by').value
         if mode != self.color_by:
             self.color_by, self.shown = mode, np.zeros(0)

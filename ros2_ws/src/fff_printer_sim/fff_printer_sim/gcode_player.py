@@ -41,7 +41,7 @@ class GcodePlayer(Node):
         max_z = p('max_speed_z', 20.0).value
         max_e = p('max_speed_e', 120.0).value
 
-        # Caps apply to the played-back speed, so time_scale never outruns the axes.
+        # caps apply to the played-back speed
         with open(self.path) as f:
             self.program = gcode.parse(f.read(), max_speed_xy=max_xy / self.time_scale,
                                        max_speed_z=max_z / self.time_scale,
@@ -76,9 +76,7 @@ class GcodePlayer(Node):
         edges = self.program.feed_edges
         i = bisect_right(edges, self.t_prev)
         if t > 0.0 and i < len(edges) and edges[i] < t:
-            # Land on the extrusion on/off edge instead of stepping over it; the rest of
-            # the program shifts by less than one tick (a real planner also finishes a
-            # move before the next starts).
+            # land exactly on the extrusion on/off edge; later samples shift by under one tick
             self.held += t - edges[i]
             t = edges[i]
         self.t_prev = max(t, 0.0)

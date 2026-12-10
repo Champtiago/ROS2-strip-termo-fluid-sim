@@ -1,9 +1,8 @@
-"""G-code -> list of timed straight moves. Plain Python (no ROS) so it is unit-testable.
+"""G-code parser: a list of timed straight moves (no ROS).
 
 Supported: G0/G1, G2/G3 (split into chords), G4, G28, G90/G91, M82/M83, G92 (E only),
 M104/M109, M140/M190, M106/M107. Everything else is ignored. Units are mm, mm/min feed.
-Motion is constant-velocity per move (no acceleration planning): good enough to drive a
-thermal model whose time constants are seconds, not milliseconds.
+Moves are constant-velocity (no acceleration planning).
 """
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -42,8 +41,7 @@ class Program:
             e += m.e
         self.duration = t
         self._starts = [m.t0 for m in moves]
-        # Times where extrusion switches on or off. The player puts a sample exactly on each,
-        # so no setpoint mixes the end of a bead with the travel or lift that follows it.
+        # times where extrusion switches on or off; the player samples exactly at each
         self.feed_edges = [m.t0 for prev, m in zip(moves, moves[1:])
                            if (prev.e > 0) != (m.e > 0)]
 
@@ -93,7 +91,7 @@ def parse(text, max_speed_xy=500.0, max_speed_z=20.0, max_speed_e=120.0,
             abs(d[2]) / max_speed_z,
             abs(de) / max_speed_e,
         )
-        # A new layer starts at the first extrusion at a higher Z (slicer-agnostic).
+        # a new layer starts at the first extrusion at a higher Z
         if de > 0 and dist > 1e-9 and (layer_z is None or end[2] > layer_z + 1e-6):
             layer_h = end[2] - (layer_z if layer_z is not None else 0.0)
             layer_z = end[2]

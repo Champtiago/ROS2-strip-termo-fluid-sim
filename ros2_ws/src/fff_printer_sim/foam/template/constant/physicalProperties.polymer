@@ -4,9 +4,8 @@ thermoType
     type heRhoThermo; mixture pureMixture; transport tabulated; thermo eIcoTabulated;
     equationOfState icoTabulated; specie specie; energy sensibleInternalEnergy;
 }
-// The precompiled tabulated combination of OpenFOAM 12. Its transport reads mu and kappa
-// as (T value) tables, despite the (p, T) table its header documents. WLF's own transport
-// is not used: it derives kappa from mu, so conductivity would follow viscosity.
+// OpenFOAM 12 reads tabulated mu and kappa as (T value) lists. WLF transport is not used
+// because it derives kappa from mu.
 mixture
 {
     specie          { molWeight 100; }

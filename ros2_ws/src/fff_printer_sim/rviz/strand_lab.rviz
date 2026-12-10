@@ -1,0 +1,60 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Help Height: 0
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid (5 mm)
+      Enabled: true
+      Cell Size: 0.005
+      Plane Cell Count: 8
+      Color: 160; 160; 164
+      Alpha: 0.4
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Strand
+      Enabled: true
+      Topic:
+        Value: /strand_lab/markers
+        Depth: 2
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+    - Class: rviz_default_plugins/InteractiveMarkers
+      Name: Heat source, cooling jet, strand base (drag)
+      Enabled: true
+      Interactive Markers Namespace: /strand_lab
+      Show Axes: false
+      Show Descriptions: false
+      Show Visual Aids: false
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: lab
+    Frame Rate: 30
+  Tools:
+    - Class: rviz_default_plugins/Interact
+      Hide Inactive Objects: false
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/Measure
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Target Frame: <Fixed Frame>
+      Distance: 0.07
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0.016
+      Pitch: 0.25
+      Yaw: -1.4
+      Near Clip Distance: 0.001
+Window Geometry:
+  Width: 1280
+  Height: 800

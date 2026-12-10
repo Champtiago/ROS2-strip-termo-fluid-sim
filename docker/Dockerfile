@@ -4,12 +4,11 @@
 #   lite   : ROS 2 + RViz + kinematic axis sim (no physics engine; runs on weak laptops)
 #   gazebo : lite + Gazebo (Harmonic on Jazzy) via ros_gz
 #   foam   : lite + OpenFOAM (Foundation) for the offline strand solver (run.sh foam)
-# The ROS workspace is NOT baked in: run.sh mounts ros2_ws/ at /ws and the
-# entrypoint builds it on start, so source edits never need an image rebuild.
+# The workspace is not in the image: run.sh mounts ros2_ws/ at /ws and the entrypoint builds it.
 ARG ROS_DISTRO=jazzy
 ARG BASE=lite-base
 
-# ---- heavy system layers first: user/entrypoint changes never re-download them ----
+# System packages
 FROM ros:${ROS_DISTRO}-ros-base AS lite-base
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -25,12 +24,12 @@ FROM lite-base AS gazebo-base
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-ros-gz \
     && rm -rf /var/lib/apt/lists/*
-# topic_tools throttles Gazebo's 500 Hz /clock for the Python nodes (see gazebo.launch.py).
+# topic_tools throttles /clock (gazebo.launch.py)
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-topic-tools \
     && rm -rf /var/lib/apt/lists/*
 
-# Offline truth solver. Pinned to a release: case files change syntax between versions.
+# OpenFOAM, pinned: case file syntax changes between releases
 FROM lite-base AS foam-base
 ARG OPENFOAM=12
 RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates \
@@ -40,14 +39,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certifi
     && apt-get update && apt-get install -y --no-install-recommends openfoam${OPENFOAM} \
     && rm -rf /var/lib/apt/lists/*
 
-# ---- final image on any base ----
+# Final image
 FROM ${BASE}
 ARG USER_UID=1000
 ARG USER_GID=1000
 
-# Unprivileged user whose UID/GID match the host user, so files written to the
-# mounted workspace (build/, install/, log/) stay owned by you. .hushlogin stops
-# bash complaining about the host GPU group having no name in the container.
+# User with the host UID/GID, so build output in the mounted workspace belongs to the host
+# user. .hushlogin silences the warning about the unnamed GPU group.
 RUN if getent passwd "${USER_UID}" >/dev/null; then userdel -r "$(getent passwd "${USER_UID}" | cut -d: -f1)"; fi \
     && if ! getent group "${USER_GID}" >/dev/null; then groupadd -g "${USER_GID}" sim; fi \
     && useradd -m -s /bin/bash -u "${USER_UID}" -g "${USER_GID}" -G video sim \
@@ -56,9 +54,8 @@ RUN if getent passwd "${USER_UID}" >/dev/null; then userdel -r "$(getent passwd 
         '[ -f /ws/install/setup.bash ] && source /ws/install/setup.bash' >> /home/sim/.bashrc \
     && install -o sim -m 644 /dev/null /home/sim/.hushlogin
 
-# Keep ROS (DDS) and Gazebo (gz-transport) discovery on this machine. With --net host
-# gz-transport otherwise multicasts on the Wi-Fi/LAN interface and its processes never
-# find each other (ros_gz_sim create waits forever for /world/<name>/create).
+# Keep DDS and gz-transport discovery on loopback. With --net host gz-transport otherwise
+# multicasts on the LAN and ros_gz_sim create never finds the world.
 ENV ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
     GZ_IP=127.0.0.1 \
     QT_X11_NO_MITSHM=1

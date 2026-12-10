@@ -11,6 +11,8 @@ Modes
            No physics engine: the light option for laptops / integrated GPUs.
   gazebo   same nodes, with the printer simulated in Gazebo Harmonic (gz-sim).
   view     URDF viewer: RViz + joint sliders.
+  lab      strand lab: one vertical PLA strand with a heat source and a cooling jet you
+           drag in RViz (see fff_printer_sim/strand_lab.py).
   shell    interactive bash in a new container (workspace built and sourced).
   exec     shell (or a command) inside the running sim:  ./run.sh exec ros2 topic list
   foam     offline OpenFOAM CFD of one strand (layer 2), from the --gcode file or
@@ -80,7 +82,7 @@ build_image() {
 }
 
 case $mode in
-    lite|view|test) target=lite ;;
+    lite|view|test|lab) target=lite ;;
     gazebo) target=gazebo ;;
     foam) target=foam; NAME=fff-foam ;;    # runs alongside the sim
     shell) target=gazebo; docker image inspect "$IMAGE:gazebo" >/dev/null 2>&1 || target=lite ;;
@@ -140,7 +142,7 @@ fi
 
 if [[ $headless == 1 ]]; then
     case $mode in
-        lite) launch_args+=(rviz:=false) ;;
+        lite|lab) launch_args+=(rviz:=false) ;;
         gazebo) launch_args+=(rviz:=false gui:=false) ;;
     esac
 fi
@@ -149,6 +151,7 @@ case $mode in
     lite)   cmd=(ros2 launch fff_printer_sim lite.launch.py "${launch_args[@]}") ;;
     gazebo) cmd=(ros2 launch fff_printer_sim gazebo.launch.py "${launch_args[@]}") ;;
     view)   cmd=(ros2 launch fff_printer_description view.launch.py "${launch_args[@]}") ;;
+    lab)    cmd=(ros2 launch fff_printer_sim lab.launch.py "${launch_args[@]}") ;;
     shell)  cmd=(bash) ;;
     test)   cmd=(python3 -m pytest -q -p no:cacheprovider src/fff_printer_sim/test) ;;
     foam)   cmd=(python3 src/fff_printer_sim/foam/strip.py "${launch_args[@]}") ;;

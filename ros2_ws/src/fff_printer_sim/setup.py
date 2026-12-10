@@ -15,6 +15,7 @@ setup(
         ('share/' + package_name + '/worlds', glob('worlds/*.sdf')),
         ('share/' + package_name + '/config', glob('config/*.yaml') + glob('config/*.cfg')),
         ('share/' + package_name + '/gcode', glob('gcode/*.gcode')),
+        ('share/' + package_name + '/rviz', glob('rviz/*.rviz')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -26,6 +27,7 @@ setup(
         'console_scripts': [
             'gcode_player = fff_printer_sim.gcode_player:main',
             'strip_tracker = fff_printer_sim.strip_tracker:main',
+            'strand_lab = fff_printer_sim.strand_lab:main',
         ],
     },
 )

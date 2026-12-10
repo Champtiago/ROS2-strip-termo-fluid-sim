@@ -57,8 +57,7 @@ def load(path):
 
 
 def xacro_args(p):
-    """URDF arguments [m, m/s]. Joint velocity limits are 10x the speed caps so Gazebo
-    reaches each 50 Hz setpoint within one 2 ms physics step (see the URDF)."""
+    """URDF arguments [m, m/s]. Joint velocity limits are 10x the speed caps (see the URDF)."""
     return ' '.join([f'bed_{a}:={p["bed_" + a] / 1000}' for a in 'xyz'] +
                     [f'v_{a}:={10 * p["max_speed_" + a] / 1000}' for a in ('xy', 'z', 'e')])
 

@@ -3,21 +3,20 @@
 
     ./run.sh foam [--gcode part.gcode] [--printer my.cfg] [key:=value ...]
 
-Takes the longest extrusion move of the G-code (default: single_strip.gcode) and simulates
-it in the nozzle frame, where the strand flow is steady: the nozzle stands still and the
-bed slides under it at the print speed. Two-phase VoF (compressibleVoF: polymer + air) with
-the energy equation, Cross-WLF melt viscosity (WLF zero-shear table x Cross shear thinning),
-a heated bed and a hot nozzle; melt enters at the hot-end exit temperature of physics.py.
+Simulates the longest extrusion move of the G-code (default: single_strip.gcode) in the
+nozzle frame: the nozzle is fixed and the bed moves under it at the print speed. Two-phase
+VoF (compressibleVoF, polymer and air) with energy, Cross-WLF viscosity, a heated bed and a
+hot nozzle. The melt enters at the hot-end exit temperature from physics.py.
 
-Writes <out>/strand.csv (shape and temperature vs distance behind the nozzle), checks mass
-conservation, and compares with the real-time strip model, fitting its bed_contact knob.
-measured:=file.csv (columns age_s,T_C, e.g. digitized IR data) adds an error against it.
+Writes <out>/strand.csv (shape and temperature vs distance behind the nozzle), reports mass
+conservation and compares with the real-time strip model, fitting bed_contact.
+measured:=file.csv (columns age_s,T_C) adds the error against measured data.
 
 Options (key:=value): cells_per_d (6), length_mm (6), np (1, MPI ranks), out
-(/ws/foam_runs/strip; a rerun replaces that folder), tip_diameter_mm (2.5 x nozzle), mu_max (1e5 Pa s, viscosity cap
-below the flow range), sigma (3.5e-4 N/m, 1% of PLA's, see below), air_mass (100, see below),
-post_only (false), measured, plus any key of physics.PLA / physics.HOTEND.
-Cost on a 4-thread laptop: the default ~1.5 min; cells_per_d:=8 air_mass:=1 (reference) ~2 h.
+(/ws/foam_runs/strip, replaced on rerun), tip_diameter_mm (2.5 x nozzle), mu_max (1e5 Pa s),
+sigma (3.5e-4 N/m), air_mass (100), post_only (false), measured, plus any key of physics.PLA
+or physics.HOTEND. Run time on a 4-thread laptop: default ~1.5 min; cells_per_d:=8
+air_mass:=1 ~2 h.
 """
 import csv
 import math
@@ -59,7 +58,7 @@ def case_parameters(opt):
     # Mesh: dx = D / cells_per_d; the gap (= layer height) is a whole number of cells.
     D, g = d * 1e-3, h * 1e-3
     R, Rout = D / 2, float(opt.get('tip_diameter_mm', 2.5 * d)) * 1e-3 / 2
-    dx = D / float(opt.get('cells_per_d', 6))   # ponytail: 8 is ~70x the cost for ~10% (README)
+    dx = D / float(opt.get('cells_per_d', 6))
     kz = max(3, round(g / dx))
     dz = g / kz
     nz = kz + math.ceil(2 * D / dz)                                     # bore 2 D above the tip
@@ -84,12 +83,8 @@ def case_parameters(opt):
         'rho': m['density'], 'cp': m['specific_heat'], 'k': m['conductivity'],
         'muTable': '(' + ' '.join(f'({t:g} {u:.6g})' for t, u in zip(temps, mu)) + ')',
         'tauStar': m['cross_tau'] / m['density'], 'crossExp': 1 - m['cross_n'],
-        # 1% of PLA's real 0.035 N/m: viscosity dominates either way (capillary number
-        # eta*V/sigma ~ 300 at the real value). Pass sigma:=0.035 to keep it.
-        'sigma': float(opt.get('sigma', 3.5e-4)), 'np': int(opt.get('np', 1)),
-        # ponytail: air_mass x heavier air with real heat capacity per volume and conductivity, so it
-        # cools the strand like air; only its inertia is fake (drag on the strand is negligible
-        # anyway). Damps the air oscillation behind the nozzle. air_mass:=1 for real air.
+        'sigma': float(opt.get('sigma', 3.5e-4)), 'np': int(opt.get('np', 1)),   # 1% of PLA's, see README
+        # air_mass x denser air with real rho*Cp and conductivity, see README
         'rhoAir': 1.2 * air_mass, 'cpAir': 1007 / air_mass, 'prAir': 0.7 / air_mass,
         # for post-processing and the summary
         '_m': m, '_he': he, '_speed': speed, '_flow': flow, '_h': h, '_d': d, '_tamb': t_amb,

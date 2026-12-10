@@ -1,6 +1,5 @@
 <?xml version="1.0"?>
-<!-- Minimal world for the printer. The printer itself is spawned from robot_description.
-     Kept light for integrated GPUs: no shadows, few GUI plugins. -->
+<!-- World for the printer (spawned from robot_description). No shadows, few GUI plugins. -->
 <sdf version="1.9">
   <world name="printer_world">
     <physics name="2ms" type="ignored">

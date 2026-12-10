@@ -73,3 +73,27 @@ def test_strand_profile_measures_a_known_section(tmp_path):
     _, (row,) = strip.strand_profile(tmp_path, {'_dy': d, '_dz': d, 'Rout': 0.5e-3, 'V': 0.02})
     assert row['width_mm'] == pytest.approx(0.40) and row['height_mm'] == pytest.approx(0.20)
     assert row['area_mm2'] == pytest.approx(0.08) and row['T_top_C'] == pytest.approx(126.85)
+
+
+def test_rod_heats_where_the_source_is_and_hardens_after():
+    r = ph.Rod(40, 0.02, 0.4e-3, 25.0)
+    near = np.exp(-((np.arange(40) - 30) / 3.0) ** 2)            # heat source around segment 30
+    for _ in range(300):
+        r.step(0.1, 10 + 300 * near, (10 * 25 + 300 * near * 250) / (10 + 300 * near), 25.0)
+    assert r.state()[30] == 2 and r.state()[0] == 0              # liquid at the source, glassy far off
+    assert r.T[30] > r.T[25] > r.T[20] > r.T[5]                  # conduction spreads it along the rod
+    r.theta[:] = 1.0
+    r.step(0.1, 10 + 300 * near, (10 * 25 + 300 * near * 250) / (10 + 300 * near), 25.0)
+    assert r.theta[30] == 0.0 and r.theta[0] == pytest.approx(1.0)   # crystals melt only where liquid
+    for _ in range(600):
+        r.step(0.1, np.full(40, 50.0), np.full(40, 25.0), 25.0)  # cooling jet everywhere
+    assert (r.state() == 0).all()                                # all hardened again
+
+
+def test_rod_uniform_cooling_matches_lumped_solution():
+    m = dict(ph.PLA, emissivity=0.0)
+    r = ph.Rod(5, 0.01, 0.4e-3, 200.0, m)
+    for _ in range(60):                                            # 20 Hz, as in the node
+        r.step(0.05, np.full(5, 40.0), np.full(5, 25.0), 25.0)
+    tau = m['density'] * m['specific_heat'] * 0.4e-3 / (4 * 40.0)  # rho c d / (4 h)
+    assert r.T == pytest.approx(25 + 175 * np.exp(-3.0 / tau), rel=2e-3)   # no flux when uniform

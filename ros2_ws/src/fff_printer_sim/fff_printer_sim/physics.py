@@ -5,6 +5,8 @@
   strip   : Strip                    one lumped node per deposited segment: air convection
             (fan), radiation, conduction to the bed or the strand below (reheating), glass
             transition, Nakamura crystallization and reptation weld healing.
+  rod     : Rod                      one free-standing strand with conduction along it and its
+            own surroundings per segment (strand lab: movable heat source and cooling jet).
 
 Temperatures in degC, everything else SI. The material and hot-end numbers below are
 ILLUSTRATIVE PLA-like / E3D-V6-like values, not a fitted grade: replace them with your
@@ -17,7 +19,7 @@ import numpy as np
 
 PLA = {
     'density': 1240.0, 'specific_heat': 1800.0, 'conductivity': 0.15,  # kg/m3, J/(kg K), W/(m K)
-    'glass_transition': 60.0, 'emissivity': 0.9,
+    'glass_transition': 60.0, 'melting_point': 155.0, 'emissivity': 0.9,   # degC, degC, -
     # Cross-WLF: eta0 = D1 exp(-A1 (T - D2) / (A2 + T - D2)),
     #            eta  = eta0 / (1 + (eta0 * shear_rate / tau*)^(1 - n))
     'cross_n': 0.3, 'cross_tau': 5.0e4,                                # -, Pa
@@ -39,6 +41,16 @@ HOTEND = {
 }
 BED, AIR = -1, -2                # Strip.below for segments on the bed / over nothing
 SIGMA = 5.670e-8                 # Stefan-Boltzmann [W/(m2 K4)]
+
+
+def crystallization_rate(t, m=PLA):
+    """Nakamura K(T) [1/s]: Gaussian (Ziabicki) around cryst_t_peak."""
+    return m['cryst_rate'] * np.exp(-4 * math.log(2) * ((t - m['cryst_t_peak']) / m['cryst_width']) ** 2)
+
+
+def crystallinity(theta, m=PLA):
+    """Crystalline fraction from the Nakamura integral theta = int K dt."""
+    return m['cryst_max'] * (1 - np.exp(-theta ** m['cryst_n']))
 
 
 def zero_shear_viscosity(t, m=PLA):
@@ -64,7 +76,7 @@ def melt_exit_temperature(q, t_heater, t_in, filament_d, m=PLA, he=HOTEND):
 def nozzle_pressure(q, t, nozzle_d, m=PLA, he=HOTEND, n=50):
     """Pressure drop [Pa] at flow q [m3/s] and melt temperature t, local Poiseuille with the
     viscosity at the apparent wall shear rate 4q/(pi r^3).
-    ponytail: isothermal at the exit temperature, no Rabinowitsch correction."""
+    isothermal at the exit temperature, no Rabinowitsch correction."""
     if q <= 0.0:
         return 0.0
     rb, rn = he['bore_diameter'] / 2, nozzle_d / 2
@@ -134,7 +146,6 @@ class Strip:
         eps = m['emissivity'] * SIGMA
         tk_amb = t_amb + 273.15
         g_air = h_air * p_air
-        km = m['cryst_rate']
 
         def balance():
             """Total conductance g and source g * T_equilibrium of each node [W/(m K), W/m]."""
@@ -158,9 +169,7 @@ class Strip:
                 g, src = balance()
             t_eq = src / g
             T[:] = t_eq + (T - t_eq) * np.exp(-g * ds / cap)
-            if km > 0.0:
-                self.theta[:n] += km * np.exp(-4 * math.log(2) * (
-                    (T - m['cryst_t_peak']) / m['cryst_width']) ** 2) * ds
+            self.theta[:n] += crystallization_rate(T, m) * ds
             t_int = 0.5 * (T[j] + T[i])
             soft = t_int > m['glass_transition']
             t_rep = m['reptation_time'] * (zero_shear_viscosity(t_int[soft], m)
@@ -168,8 +177,54 @@ class Strip:
             self.psi[j[soft]] += ds / t_rep
 
     def crystallinity(self):
-        return self.m['cryst_max'] * (1 - np.exp(-self.theta[:self.n] ** self.m['cryst_n']))
+        return crystallinity(self.theta[:self.n], self.m)
 
     def weld(self):
         """Healing degree 0..1 of each segment's bond to the strand below (NaN if none)."""
         return np.where(self.below[:self.n] >= 0, np.minimum(1.0, self.psi[:self.n] ** 0.25), np.nan)
+
+
+class Rod:
+    """Free-standing round strand of equal segments along its axis, one lumped node each, with
+    conduction between neighbours (ends adiabatic). Each segment sees its own surroundings:
+    a convection coefficient h_ext [W/(m2 K)] towards gas at t_ext, plus radiation to t_amb.
+    Crystals melt again above the melting point."""
+
+    def __init__(self, n, length, diameter, t0, m=PLA):
+        self.m, self.d, self.dz = m, diameter, length / n
+        self.T, self.theta = np.full(n, float(t0)), np.zeros(n)
+
+    def step(self, dt, h_ext, t_ext, t_amb):
+        m, T, d = self.m, self.T, self.d
+        cap = m['density'] * m['specific_heat'] * math.pi * d * d / 4      # J/(m K)
+        g_ax = m['conductivity'] * math.pi * d * d / 4 / self.dz ** 2      # W/(m K) per neighbour
+        g_conv = np.asarray(h_ext, float) * math.pi * d
+        eps, tk_amb = m['emissivity'] * SIGMA * math.pi * d, t_amb + 273.15
+
+        def balance():
+            tk = T + 273.15
+            g_rad = eps * (tk ** 2 + tk_amb ** 2) * (tk + tk_amb)
+            g, src = g_conv + g_rad, g_conv * t_ext + g_rad * t_amb
+            g[1:] += g_ax
+            src[1:] += g_ax * T[:-1]
+            g[:-1] += g_ax
+            src[:-1] += g_ax * T[1:]
+            return g, src
+
+        g, src = balance()
+        sub = max(1, math.ceil(dt * float(g.max()) / (0.5 * cap)))       # half the shortest tau
+        ds = dt / sub
+        for step in range(sub):
+            if step:
+                g, src = balance()
+            t_eq = np.divide(src, g, out=T.copy(), where=g > 0)
+            T[:] = t_eq + (T - t_eq) * np.exp(-g * ds / cap)
+            self.theta += crystallization_rate(T, m) * ds
+            self.theta[T > m['melting_point']] = 0.0
+
+    def crystallinity(self):
+        return crystallinity(self.theta, self.m)
+
+    def state(self):
+        """0 glassy (below Tg), 1 rubbery (Tg..melting point), 2 liquid, per segment."""
+        return np.digitize(self.T, [self.m['glass_transition'], self.m['melting_point']])

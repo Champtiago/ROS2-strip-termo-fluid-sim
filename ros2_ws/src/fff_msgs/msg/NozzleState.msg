@@ -1,7 +1,5 @@
 # Commanded extrusion state at the nozzle tip, published by the G-code player.
-# This is the robot-host -> thermo-fluid interface: everything a strip/bead model
-# needs about the moving source, time-aligned in one message.
-# Units are SI except where noted, because slicer and rheology data use mm.
+# SI units except where noted.
 
 std_msgs/Header header             # frame_id = print_origin (bed corner, bed surface)
 
