@@ -14,4 +14,10 @@ if [ -d /ws/src ] && [ -z "${SKIP_BUILD:-}" ]; then
 fi
 
 [ -f /ws/install/setup.bash ] && source /ws/install/setup.bash
+# OpenFOAM (foam image only). Its bashrc is not written for set -e, and it reads the
+# caller's arguments as KEY=VALUE settings, so it is sourced without them.
+set +e
+cmd=("$@"); set --
+for f in /opt/openfoam*/etc/bashrc; do [ -f "$f" ] && source "$f"; done
+set -- "${cmd[@]}"
 exec "$@"

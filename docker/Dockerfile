@@ -3,6 +3,7 @@
 #   docker build --build-arg BASE=gazebo-base -t fff-sim:gazebo docker/
 #   lite   : ROS 2 + RViz + kinematic axis sim (no physics engine; runs on weak laptops)
 #   gazebo : lite + Gazebo (Harmonic on Jazzy) via ros_gz
+#   foam   : lite + OpenFOAM (Foundation) for the offline strand solver (run.sh foam)
 # The ROS workspace is NOT baked in: run.sh mounts ros2_ws/ at /ws and the
 # entrypoint builds it on start, so source edits never need an image rebuild.
 ARG ROS_DISTRO=jazzy
@@ -29,7 +30,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-topic-tools \
     && rm -rf /var/lib/apt/lists/*
 
-# ---- final image on either base ----
+# Offline truth solver. Pinned to a release: case files change syntax between versions.
+FROM lite-base AS foam-base
+ARG OPENFOAM=12
+RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates \
+    && wget -qO /etc/apt/trusted.gpg.d/openfoam.asc https://dl.openfoam.org/gpg.key \
+    && echo "deb http://dl.openfoam.org/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) main" \
+        > /etc/apt/sources.list.d/openfoam.list \
+    && apt-get update && apt-get install -y --no-install-recommends openfoam${OPENFOAM} \
+    && rm -rf /var/lib/apt/lists/*
+
+# ---- final image on any base ----
 FROM ${BASE}
 ARG USER_UID=1000
 ARG USER_GID=1000

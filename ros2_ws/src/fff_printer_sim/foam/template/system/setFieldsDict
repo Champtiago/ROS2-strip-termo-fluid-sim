@@ -1,0 +1,10 @@
+FoamFile { format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volScalarFieldValue alpha.polymer 0 volScalarFieldValue T @TambK );
+regions
+(
+    cylinderToCell
+    {
+        point1 (0 0 @g); point2 (0 0 @Htop); radius @R;
+        fieldValues ( volScalarFieldValue alpha.polymer 1 volScalarFieldValue T @TmeltK );
+    }
+);

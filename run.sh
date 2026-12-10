@@ -13,8 +13,11 @@ Modes
   view     URDF viewer: RViz + joint sliders.
   shell    interactive bash in a new container (workspace built and sourced).
   exec     shell (or a command) inside the running sim:  ./run.sh exec ros2 topic list
+  foam     offline OpenFOAM CFD of one strand (layer 2), from the --gcode file or
+           single_strip.gcode; options as key:=value, see
+           ros2_ws/src/fff_printer_sim/foam/strip.py. Results in ros2_ws/foam_runs/.
   test     run the unit tests.
-  build    build both Docker images and exit.
+  build    build all Docker images and exit.
 
 Options
   --gcode FILE    play your own G-code (its folder is mounted read-only)
@@ -79,8 +82,9 @@ build_image() {
 case $mode in
     lite|view|test) target=lite ;;
     gazebo) target=gazebo ;;
+    foam) target=foam; NAME=fff-foam ;;    # runs alongside the sim
     shell) target=gazebo; docker image inspect "$IMAGE:gazebo" >/dev/null 2>&1 || target=lite ;;
-    build) build_image lite; build_image gazebo; exit 0 ;;
+    build) build_image lite; build_image gazebo; build_image foam; exit 0 ;;
     help) usage; exit 0 ;;
     *) echo "unknown mode: $mode" >&2; usage >&2; exit 2 ;;
 esac
@@ -100,7 +104,7 @@ args=(--rm --init --name "$NAME" --net host --ipc host "${tty[@]}"
 [[ -n ${ROS_AUTOMATIC_DISCOVERY_RANGE:-} ]] && args+=(-e ROS_AUTOMATIC_DISCOVERY_RANGE)
 
 # Windows go to the host X server (XWayland on Wayland desktops).
-[[ $mode == test ]] && headless=1
+[[ $mode == test || $mode == foam ]] && headless=1
 if [[ $headless == 0 && -z ${DISPLAY:-} ]]; then
     echo "DISPLAY is not set, running headless." >&2
     headless=1
@@ -147,6 +151,7 @@ case $mode in
     view)   cmd=(ros2 launch fff_printer_description view.launch.py "${launch_args[@]}") ;;
     shell)  cmd=(bash) ;;
     test)   cmd=(python3 -m pytest -q -p no:cacheprovider src/fff_printer_sim/test) ;;
+    foam)   cmd=(python3 src/fff_printer_sim/foam/strip.py "${launch_args[@]}") ;;
 esac
 
 exec docker run "${args[@]}" "$IMAGE:$target" "${cmd[@]}"

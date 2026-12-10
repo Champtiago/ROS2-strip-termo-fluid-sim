@@ -1,0 +1,14 @@
+FoamFile { format ascii; class dictionary; object momentumTransport; }
+// Cross-WLF: nu0(T) comes from the WLF table in physicalProperties.polymer, the Cross
+// shear thinning from here: nu = nu0 / (1 + (nu0 * strainRate / tauStar)^n), with
+// tauStar = tau* / rho and n = 1 - (power-law index). For viscoelastic die swell replace
+// the model with Giesekus or PTT (built into OpenFOAM, see tutorials/compressibleVoF/climbingRod).
+simulationType laminar;
+laminar
+{
+    model           generalisedNewtonian;
+    viscosityModel  CrossPowerLaw;
+    nuInf           0;
+    tauStar         @tauStar;
+    n               @crossExp;
+}

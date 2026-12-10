@@ -1,0 +1,8 @@
+FoamFile { format ascii; class dictionary; object topoSetDict; }
+// Fluid = everything except the nozzle wall (annulus from the tip face up).
+actions
+(
+    { name fluid; type cellSet; action new; source cylinderAnnulusToCell;
+      point1 (0 0 @g); point2 (0 0 @Htop); outerRadius @Rout; innerRadius @R; }
+    { name fluid; type cellSet; action invert; }
+);

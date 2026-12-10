@@ -1,0 +1,18 @@
+FoamFile { format ascii; class dictionary; object controlDict; }
+application     foamRun;
+solver          compressibleVoF;
+startFrom       latestTime;
+stopAt          endTime;
+endTime         @endTime;
+deltaT          1e-6;
+writeControl    adjustableRunTime;
+writeInterval   @writeInterval;
+writeFormat     ascii;
+writePrecision  8;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable no;
+adjustTimeStep  yes;
+maxCo           0.5;
+maxAlphaCo      0.5;
+maxDeltaT       1e-3;

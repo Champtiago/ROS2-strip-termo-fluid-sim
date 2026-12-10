@@ -1,0 +1,4 @@
+FoamFile { format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains @np;
+method          simple;
+simpleCoeffs    { n (@np 1 1); }

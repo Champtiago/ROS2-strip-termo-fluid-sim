@@ -3,10 +3,17 @@
 Simulation of a single FFF/FDM filament strip (melting, nozzle flow, deposition, cooling,
 Tg/crystallization, layer bonding) driven by a simulated printer in ROS 2.
 
-This first piece is the **robot host**: a 3D printer that plays G-code in ROS 2 and publishes
-where the nozzle is and how much melt is coming out of it. The offline CFD solver and the real-time
-thermal model are not here yet. A placeholder cooling model colours the deposited bead so the
-pipeline is visible end to end.
+Three of the four planned layers are here:
+1. **Robot host:** a 3D printer that plays G-code in ROS 2 (lite or Gazebo) and publishes where the
+   nozzle is and how much melt comes out of it.
+2. **Offline truth solver:** an OpenFOAM CFD of one deposited strand, with Cross-WLF viscosity, heat
+   transfer and a moving bed under the nozzle (`./run.sh foam`).
+3. **Real-time layer in ROS:** reduced-order models for melting in the hot end, nozzle pressure,
+   strip cooling with reheating by the next layer, glass transition, crystallization and weld
+   healing, run on every deposited segment.
+
+The coupling layer (preCICE or `fmi_adapter`) is still to come. For now the CFD calibrates the
+real-time model offline.
 
 ## Quick start
 
@@ -21,10 +28,13 @@ the image.
 ./run.sh --printer my_printer.cfg             # simulate your own printer (see below)
 ./run.sh lite time_scale:=3                   # 3x faster playback
 ./run.sh exec ros2 topic echo /printer/nozzle_cmd   # look inside a running sim
+./run.sh exec ros2 param set /strip_tracker color_by weld   # colour by weld (or crystallinity)
+./run.sh foam                                 # offline CFD of the single-strip reference case
 ./run.sh --help
 ```
 
-The first run builds the image: `fff-sim:lite` is about 2 GB, and `fff-sim:gazebo` is about 5 GB.
+The first run builds the image: `fff-sim:lite` is about 2 GB, `fff-sim:gazebo` about 5 GB and
+`fff-sim:foam` (ROS + OpenFOAM 12) about 3.6 GB.
 Later runs start in seconds. The ROS workspace (`ros2_ws/`) is mounted into the container
 and rebuilt incrementally on every start, so editing code never needs an image rebuild.
 
@@ -85,11 +95,125 @@ G-code ──> gcode_player ──/printer/joint_cmd/{x,y,z,e}──> Gazebo joi
   sim time: a slow machine slows the print instead of breaking it.
 - **strip_tracker**: builds the bead from `/joint_states`. Only filament past the high-water mark
   counts as deposited (an unretract refills the nozzle), and bead width is mass-conserving:
-  `w = volume / (segment length * layer height)`. The colour comes from a **placeholder** lumped
-  cooling model, `dT/dt = -h P / (rho c A) (T - T_amb)`, with fan-dependent `h`. Red to yellow means
-  above Tg, blue means glassy. The model has no conduction to the bed or the previous layer, no
-  reheating and no latent heat. It holds the slot where the real-time reduced-order model will go.
-  Material parameters are ROS parameters, with PLA defaults.
+  `w = volume / (segment length * layer height)`. Each segment then runs through the real-time
+  models below.
+
+## Real-time layer (`fff_printer_sim/physics.py`)
+
+Plain numpy, no ROS, unit-tested; the tracker calls it at 4 Hz.
+
+| Model | What it computes |
+|---|---|
+| Cross-WLF melt | `eta0 = D1 exp(-A1 (T - D2) / (A2 + T - D2))`, `eta = eta0 / (1 + (eta0 rate / tau*)^(1-n))` |
+| Hot-end melting | exit melt temperature of plug flow through the heated zone (wall at the set point, Nu 5.78), fed with the flow averaged over 2 s. It shows the volumetric flow limit: about 210 °C at 2 mm³/s, but 167 °C at 10 and 140 °C at 15 mm³/s |
+| Nozzle flow | pressure drop through the bore, 118° cone and capillary: 0.7 MPa at 2 mm³/s, 3.2 MPa at 10 |
+| Strip cooling | one node per segment: air convection (fan), radiation, conduction to the bed or the strand below, which reheats it. Exponential-Euler sub-steps, exact for a single segment |
+| Glass transition | segments above Tg count as soft (red to yellow), below as glassy (blue) |
+| Crystallization | Nakamura with a Gaussian (Ziabicki) rate. Slow for PLA, as in practice |
+| Weld healing | reptation healing `D = (int dt / t_rep(T_interface))^(1/4)` above Tg, with t_rep shifted by WLF |
+
+The label in RViz shows melt temperature, nozzle pressure, segments above Tg, the weakest and mean
+weld once set, and peak crystallinity. `color_by` switches the bead colours between `temperature`,
+`weld` and `crystallinity` while the sim runs. On the sample tower the welds come out at 0.6–0.7,
+weakest at each layer's start corner, where the layer below is oldest. A 20,000-segment print takes
+14 ms per update.
+
+The material and hot-end numbers (`physics.PLA`, `physics.HOTEND`) are **illustrative PLA-like and
+E3D-V6-like values, not a fitted grade**. Every one is a `strip_tracker` ROS parameter: replace
+them with your grade's Cross-WLF (Moldflow) and DSC data. `bed_contact` and `strand_contact` are the
+knobs to calibrate against the CFD.
+
+Not modelled yet:
+- contact with side-by-side lines in the same layer;
+- latent heat of crystallization;
+- the pressure-advance lag between filament feed and melt outflow;
+- flow-induced disentanglement.
+
+## Offline truth solver (`./run.sh foam`)
+
+`ros2_ws/src/fff_printer_sim/foam/strip.py` builds and runs an OpenFOAM 12 case for one strand
+and post-processes it:
+
+- **Case.** The process comes from the longest extrusion move of a G-code: speed, flow, layer
+  height, nozzle and bed temperatures. The default is `single_strip.gcode`; pass yours with `--gcode`.
+  The melt enters at the hot-end exit temperature from the real-time model.
+- **Frame and mesh.** The case runs in the nozzle frame, where the strand flow is steady: the bed
+  slides under a fixed nozzle at the print speed, so no moving mesh is needed. The domain is half of
+  it, by symmetry, with the nozzle tip carved out of a block mesh.
+- **Physics.**
+  - two-phase VoF (`compressibleVoF`, polymer and air) with the energy equation;
+  - Cross-WLF viscosity: a WLF zero-shear table times OpenFOAM's Cross model;
+  - a heated bed, a hot nozzle and still air. By default the air is 100× heavier than real, with
+    real heat capacity per volume and conductivity: it cools the strand like air, and only its
+    inertia is fake (`air_mass:=1` for real air);
+  - no gravity, and surface tension at 1% of PLA's (`sigma:=3.5e-4`). For a 0.2 mm strand both are
+    hundreds to thousands of times weaker than the viscous stresses. Turning gravity off removed
+    fake air jets (up to 1.5 m/s) driven by its unbalanced pressure step at the PLA/air interface.
+    To restore them, pass `sigma:=0.035` and set `g` in `foam/template/constant/g`.
+- **Output.** `ros2_ws/foam_runs/strip/strand.csv` gives width, height, area, mean and surface
+  temperature against distance and age behind the nozzle. The script prints the mass-conservation
+  ratio (strand area × speed / flow).
+- **Comparison.** It compares the mean strand temperature with the real-time model and fits
+  `bed_contact`. To use the fit, pass it to `strip_tracker`.
+
+```bash
+./run.sh foam                                  # light: coarse mesh, heavy air (~1.5 min here)
+./run.sh foam cells_per_d:=8 air_mass:=1       # reference: finer mesh, real air (~2 h here)
+./run.sh foam cells_per_d:=12 length_mm:=10 np:=3   # finer and longer, 3 MPI ranks
+./run.sh foam --gcode part.gcode wlf_d1:=3e12 cross_n:=0.25   # your process and material
+./run.sh foam measured:=/ws/ir_data.csv        # error against your data (CSV: age_s,T_C)
+```
+
+Results for `single_strip.gcode` with the PLA defaults. Mesh is cells per nozzle diameter; air is
+the `air_mass` factor.
+
+| | light (default): mesh 6, air ×100 | mesh 6, real air | reference: mesh 8, real air |
+|---|---|---|---|
+| run time on this laptop | 1 min 37 s | 1 min 50 s | 2 h |
+| strand width × height | 0.56 × 0.17 mm | 0.56 × 0.17 mm | 0.50 × 0.19 mm |
+| volume carried (vs fed) | 100% | 100% | 96% |
+| real-time model error, `bed_contact` 1 | 25 K | 25 K | 28 K |
+| fitted `bed_contact` (error) | 1.8 (6.6 K) | 1.8 (6.6 K) | 2.0 (5.7 K) |
+
+The light default is within about 10% of the reference on shape and on the fitted contact. Heavy
+air changes temperatures by at most 5 K. The real-time model cools the strand too slowly with its
+default `bed_contact` 1, and about 2 fits all three runs. The default stays at 1 until the CFD is checked against measured data. The CFD keeps a
+thin air film under the middle of the strand on the bed, a VoF artefact, which slows its bed
+cooling.
+
+Known limitation of finer meshes: from about t = 0.1 s, air in the corner between the nozzle's back
+wall and the strand top oscillates at about 0.5 m/s. It drags the melt surface's interface cells
+with it, though the melt's own speed stays under 0.1 m/s. This caps the time step at 2–3×10⁻⁵ s,
+which is where the 2 hours go.
+- **Which meshes:** mesh 6 doesn't show it. Mesh 7 does, even with heavy air, which would make it
+  about 50 minutes.
+- **On the reference mesh:** heavy air helps only 1.6×.
+- **Five changes that did not help:**
+  - a contact angle on the bed;
+  - 100× thicker air;
+  - a 10⁴ Pa·s viscosity cap;
+  - `maxCo` 2;
+  - lower surface tension.
+
+Next to try: finer cells at the nozzle edge only, or a sharper interface scheme (isoAdvector).
+
+Validation against published data needs the data. The reference studies are:
+- Galloway et al. 2024, a Leeds study (Ansys Fluent, moving nozzle, Cross-WLF);
+- the DTU/Spangenberg strand-shape work;
+- NIST's Seppala/Migler infrared thermography (Addit. Manuf. 2016; Soft Matter 2017).
+
+None of their data ships here. Digitise or download a temperature-vs-time curve, put the CSV under
+`ros2_ws/` (mounted at `/ws`), and pass it with `measured:=`. The surface temperature (`T_top_C`)
+is the one to compare with infrared.
+
+Not covered yet:
+- **Viscoelastic die swell.** OpenFOAM 12's built-in Giesekus/PTT models can stand in for rheoTool;
+  see the comment in `momentumTransport.polymer`.
+- **Fan-driven convection.** The air in the CFD is still.
+- **Longer cooling histories.** These need a longer domain (`length_mm:=`).
+- **Alternative solvers.** Kratos PFEM, an ITHACA-FV reduced model, and Warp/Newton GPU particles
+  are not set up. ITHACA-FV targets other OpenFOAM releases, and Warp/Newton want a CUDA GPU, which
+  this laptop lacks.
 
 Checked in both modes: the sample tower deposits 108.0 mm³ against the 108.0 mm³ the G-code
 feeds, on exactly 15 layer heights. This holds for the default printer, a 180 mm printer read from
@@ -103,19 +227,22 @@ a Bambu-style G-code header, and a 300 × 200 × 400 mm custom profile.
 | `/joint_states` | `sensor_msgs/JointState` | simulated axes: `x_joint`, `y_joint`, `z_joint` (= tip position in `print_origin`) and `e_joint` (cumulative filament) [m] |
 | TF `print_origin` → `nozzle_tip` | tf2 | simulated tip pose |
 | `/printer/joint_cmd/{x,y,z,e}` | `std_msgs/Float64` | axis setpoints [m] (Gazebo mode); anything can drive the printer through these |
-| `/strip/markers` | `visualization_msgs/MarkerArray` | deposited bead, coloured by temperature, plus a stats label |
+| `/strip/markers` | `visualization_msgs/MarkerArray` | deposited bead coloured by temperature, weld or crystallinity (`color_by`), plus a stats label |
 | `/clock` | `rosgraph_msgs/Clock` | sim time at 100 Hz (Gazebo mode only) |
 
 ## Layout
 
 ```
 run.sh                          entry point (builds the images, handles X11/GPU, mounts the workspace)
-docker/Dockerfile               BASE=lite-base | gazebo-base (ROS 2 Jazzy, Gazebo Harmonic)
+docker/Dockerfile               BASE=lite-base | gazebo-base | foam-base (ROS 2 Jazzy,
+                                Gazebo Harmonic, OpenFOAM 12)
 docker/entrypoint.sh            colcon build + source, then run the command
 ros2_ws/src/fff_msgs            NozzleState.msg
 ros2_ws/src/fff_printer_description   URDF/xacro, RViz config, view launch
 ros2_ws/src/fff_printer_sim     nodes, launch files, Gazebo world, bridge config, sample G-code,
-                                printer profiles (printer.py, config/printer_example.cfg)
+                                printer profiles (printer.py, config/printer_example.cfg),
+                                real-time physics (physics.py), OpenFOAM strand case (foam/)
+ros2_ws/foam_runs/              CFD results (not in git)
 ```
 
 Sample G-code: `square_tower.gcode` (20 mm single-wall square, 15 layers, about 40 s) and
@@ -152,8 +279,9 @@ Occasionally X/Y/Z reach the physics one step before E, so a bead can start or e
 ## Next steps
 
 Planned from the research outline:
-1. Offline truth solver (OpenFOAM, with rheoTool for die swell, or Kratos PFEM) set up for the
-   `single_strip.gcode` case, validated against published strip studies and NIST IR data.
-2. A real-time reduced-order thermal model in place of the placeholder in `strip_tracker`.
-3. Coupling through preCICE or `fmi_adapter`, with `/printer/nozzle_cmd`, `/joint_states` and
+1. Validate the CFD against digitised data from the reference studies, then calibrate the
+   real-time model's material and contact parameters from it.
+2. Coupling layer through preCICE or `fmi_adapter`, with `/printer/nozzle_cmd`, `/joint_states` and
    `/clock` as the inputs.
+3. A multi-layer CFD case to calibrate `strand_contact` and weld healing, as the single strand only
+   calibrates `bed_contact`.

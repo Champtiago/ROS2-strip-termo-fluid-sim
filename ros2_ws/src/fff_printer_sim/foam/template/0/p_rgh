@@ -1,0 +1,11 @@
+FoamFile { format ascii; class volScalarField; object p_rgh; }
+dimensions [1 -1 -2 0 0 0 0];
+internalField uniform 1e5;
+boundaryField
+{
+    bed        { type fixedFluxPressure; value uniform 1e5; }
+    nozzle     { type fixedFluxPressure; value uniform 1e5; }
+    inlet      { type fixedFluxPressure; value uniform 1e5; }
+    atmosphere { type prghTotalPressure; p0 uniform 1e5; value uniform 1e5; }
+    symmetry   { type symmetryPlane; }
+}
