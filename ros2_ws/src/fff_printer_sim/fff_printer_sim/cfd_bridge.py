@@ -146,7 +146,7 @@ class CfdBridge(Node):
         dot.scale.x = dot.scale.y = dot.scale.z = 0.0008
         dot.color = ColorRGBA(r=1.0, g=1.0, b=1.0, a=1.0)
         text.pose.position.x, text.pose.position.y, text.pose.position.z = x, y, z + 0.008
-        text.scale.z = 0.003
+        text.scale.x = text.scale.y = text.scale.z = 0.003   # RViz scales text by all three
         text.color = dot.color
         text.text = (f'CFD t {self.t:.2f} s, {probe * 1e3:.1f} mm behind the nozzle: '
                      + (f'{msg.temperature:.0f} C, {msg.area:.3f} mm2' if arrived

@@ -184,14 +184,10 @@ class StripTracker(Node):
                               for r, g, b in np.repeat(self.colors(v[i0:], mode), 2, axis=0)]
         line.points, line.colors = self.points, self.rgba
 
-        text = Marker(type=Marker.TEXT_VIEW_FACING, action=Marker.ADD, ns='strip', id=1)
+        text = Marker(type=Marker.TEXT_VIEW_FACING, action=Marker.ADD, ns='label', id=0)
         text.header.frame_id, text.header.stamp = self.frame, stamp
-        pts = st.mid[:st.n]                           # label beside the print, clear of the head
-        lo, hi = pts.min(axis=0), pts.max(axis=0)
-        text.pose.position.x, text.pose.position.y, text.pose.position.z = (
-            hi[0] + 0.02, lo[1] - 0.01, hi[2] + 0.01)
-        text.pose.orientation.w = 1.0
-        text.scale.z = 0.006
+        size = 0.006                                  # character height [m]
+        text.scale.x = text.scale.y = text.scale.z = size     # RViz scales text by all three
         text.color = ColorRGBA(r=1.0, g=1.0, b=1.0, a=1.0)
         t_melt = self.melt_temperature()
         dp = physics.nozzle_pressure(self.q_avg * 1e-9, t_melt,
@@ -207,9 +203,18 @@ class StripTracker(Node):
                      f'(mean flow {self.q_avg:.1f} mm3/s)\n'
                      f'{int(np.sum(temp >= self.tg))}/{st.n} segments above Tg, '
                      f'coldest {temp.min():.0f} C\n'
-                     f'welds (set) to the layer below: {set_welds(st.below[:st.n], st.weld())}, '
-                     f'to the line beside: {set_welds(st.side[:st.n], st.weld_side())}\n'
+                     f'welds (set) to the layer below: {set_welds(st.below[:st.n], st.weld())}\n'
+                     f'welds (set) to the line beside: {set_welds(st.side[:st.n], st.weld_side())}\n'
                      f'crystallinity max {st.crystallinity().max():.3f}')
+        # RViz centres text on its position: start it 1 cm right of the print, above the bed
+        # (its characters are about 0.5 size wide, its lines 1.8 size apart)
+        lines = text.text.split('\n')
+        pts = st.mid[:st.n]
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        text.pose.position.x = hi[0] + 0.01 + 0.5 * 0.5 * size * max(map(len, lines))
+        text.pose.position.y = 0.5 * (lo[1] + hi[1])
+        text.pose.position.z = hi[2] + 0.5 * 1.8 * size * len(lines) + 0.005
+        text.pose.orientation.w = 1.0
         self.pub.publish(MarkerArray(markers=[line, text]))
 
 

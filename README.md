@@ -3,7 +3,9 @@
 Simulation of a single FFF/FDM filament strip (melting, nozzle flow, deposition, cooling,
 Tg/crystallization, layer bonding) driven by a simulated printer in ROS 2.
 
-The four planned layers:
+![The lite printer laying the sample tower in RViz, with the live physics readout beside the print](docs/images/printer_tower.png)
+
+The four layers:
 1. **Robot host:** a 3D printer that plays G-code in ROS 2 (lite or Gazebo) and publishes where the
    nozzle is and how much melt comes out of it.
 2. **Offline truth solver:** an OpenFOAM CFD of one deposited strand, with Cross-WLF viscosity, heat
@@ -13,6 +15,61 @@ The four planned layers:
    healing, run on every deposited segment.
 4. **Coupling:** the printer and the CFD run together through preCICE (`./run.sh coupled`). The
    printer waits for the CFD every time window and gets the strand temperature back.
+
+## What has been built
+
+All four layers run, on a laptop with integrated graphics, in Docker.
+
+**A printer that plays G-code.** A generic 250 mm gantry printer plays sliced G-code in ROS 2.
+Your own printer works too, read from a slicer profile. Lite mode moves ideal axes and is light
+enough for a laptop; Gazebo mode simulates the same printer with physics joints. Moves follow
+trapezoidal speed profiles with lookahead, as Klipper plans them, and the extruder feeds in step
+with the nozzle.
+
+<img src="docs/images/gazebo.png" alt="The same printer simulated in Gazebo Harmonic" width="60%">
+
+**Physics on every deposited segment.** The strip tracker turns the nozzle path and the filament
+feed into a bead, one segment at a time, with a width that conserves the extruded volume.
+- **Cooling:** each segment cools by air, radiation and contact with the bed, the layer below and
+  the line beside it.
+- **Reheating:** it heats up again when a new strand lands on it or is laid next to it.
+- **Material state:** it crosses the glass transition, crystallizes slowly and heals its welds.
+
+RViz colours the bead by temperature, weld or crystallinity while the print runs.
+
+<img src="docs/images/tower_closeup.png" alt="The tower mid-print: the newest layers are yellow to red, the older ones blue" width="56%"> <img src="docs/images/raster_patch.png" alt="The raster patch while its second layer goes down across the first" width="42%">
+
+*Left: the sample tower mid-print. The newest layers are still above the glass transition (yellow
+to red); the older ones have set (blue). Right: `raster_patch.gcode` while its second layer goes
+down across the first. Lines laid side by side share heat and weld to each other.*
+
+**An offline CFD of one strand.** OpenFOAM simulates the melt leaving the nozzle onto a moving bed,
+with a free surface, a shear-thinning Cross-WLF melt and heat transfer. It gives the strand's
+shape and its cooling over the first 0.3 s.
+
+![The CFD strand: temperature inside the polymer as it leaves the nozzle and cools on the moving bed](docs/images/cfd_strand.png)
+
+**Printer and CFD coupled.** With `./run.sh coupled` the two run together through preCICE. Every
+20 ms window, the printer's clock waits for the CFD. The printer sends the flow, the speed and the
+melt temperature, and gets the strand temperature back.
+
+**Checked against a real strand.** A thermocouple measurement of one PLA filament (Vanaei et al.
+2021) ships with the repository. Fitted to it, the real-time model follows the measured cooling
+within 4.8 K over the first 10 s. The CFD assumes perfect contact with the bed and cools about
+ten times too fast; that gap is the main open problem.
+
+![One PLA strand cooling on a 60 °C bed: measured points, the fitted real-time model, the ideal-contact model and the CFD](docs/images/calibration.png)
+
+How far to trust it:
+- **Single strand on the bed:** fitted to one measurement, the real-time cooling stays within about
+  5 K of it. Other materials, beds and nozzles need their own fit (`./run.sh calibrate`).
+- **Whole prints:** temperatures, reheating and weld trends are qualitative. Contact between
+  strands, side contact and weld healing use ideal-contact values that no measurement has checked
+  yet.
+- **CFD:** it gives the strand's shape and the ideal-contact limit of its cooling.
+
+**A strand lab** (`./run.sh lab`) isolates one vertical strand. You drag a heat source and a
+cooling jet along it in RViz and watch its material state respond.
 
 ## Quick start
 
@@ -101,8 +158,10 @@ G-code ──> gcode_player ──/printer/joint_cmd/{x,y,z,e}──> Gazebo joi
 
   On the sample tower, acceleration stretches the print from 38.6 s to 42.0 s. The player never
   lets one setpoint straddle an extrusion on/off edge, and lands a sample exactly on each edge, so
-  bead ends are exact. It runs on the node clock, so in Gazebo mode playback follows
-  sim time: a slow machine slows the print instead of breaking it.
+  bead ends are exact. It runs on the node clock, so in Gazebo mode playback follows sim time: a
+  slow machine slows the print instead of breaking it.
+
+  ![Nozzle speed through one tower layer: constant feed against acceleration planning, which slows each corner to 5 mm/s](docs/images/acceleration.png)
 - **strip_tracker**: builds the bead from `/joint_states`. Only filament past the high-water mark
   counts as deposited (an unretract refills the nozzle), and bead width is mass-conserving:
   `w = volume / (segment length * layer height)`. Each segment then runs through the real-time
@@ -122,8 +181,10 @@ Plain numpy, no ROS, unit-tested; the tracker calls it at 4 Hz.
 | Crystallization | Nakamura with a Gaussian (Ziabicki) rate. Slow for PLA, as in practice |
 | Weld healing | reptation healing `D = (int dt / t_rep(T_interface))^(1/4)` above Tg, with t_rep shifted by WLF, for each bond to the strand below and to the line beside. It measures healing across the contact, not the contact's width (neck growth) |
 
-The label in RViz shows melt temperature, nozzle pressure, segments above Tg, the weakest and mean
-weld once set (to the layer below and to the line beside), and peak crystallinity. `color_by`
+The label in RViz sits beside the print. It shows melt temperature, nozzle pressure, segments above
+Tg, the weakest and mean weld once set (to the layer below and to the line beside), and peak
+crystallinity. It is the marker namespace `label`, which the display's Namespaces list in RViz can
+hide. `color_by`
 switches the bead colours between `temperature`, `weld` (to the layer below) and `crystallinity`
 while the sim runs.
 - **Sample tower:** the welds come out at 0.6–0.7, weakest at each layer's start corner, where the
@@ -170,6 +231,8 @@ Not modelled yet:
 - flow-induced disentanglement.
 
 ## Strand lab (`./run.sh lab`)
+
+<img src="docs/images/strand_lab.png" alt="The strand lab: a vertical strand coloured by state, with the heat source and cooling jet handles" width="60%">
 
 One vertical PLA strand (30 mm long, 0.4 mm across, 60 segments) with a heat source and a cooling
 jet. Drag any of three handles in RViz with the Interact tool:
@@ -405,6 +468,7 @@ ros2_ws/src/fff_printer_sim     nodes, launch files, Gazebo world, bridge config
                                 preCICE coupling (cfd_bridge.py, launch/coupled.launch.py,
                                 foam/fffPrecice/, foam/template/precice-config.xml)
 ros2_ws/foam_runs/              CFD results (not in git)
+docs/images/                    README screenshots and figures
 ```
 
 Sample G-code: `square_tower.gcode` (20 mm single-wall square, 15 layers, about 40 s),
