@@ -3,15 +3,16 @@
   hot end : melt_exit_temperature()  plug flow through a heated zone, wall at the set point
             nozzle_pressure()        Cross-WLF melt through bore, 118 deg cone and capillary
   strip   : Strip                    one lumped node per deposited segment: air convection
-            (fan), radiation, conduction to the bed or the strand below (reheating), glass
-            transition, Nakamura crystallization and reptation weld healing.
+            (fan), radiation, conduction to the bed, the strand below and the line beside
+            it in the same layer (reheating), glass transition, Nakamura crystallization and
+            reptation weld healing of both bonds.
   rod     : Rod                      one free-standing strand with conduction along it and its
             own surroundings per segment (strand lab: movable heat source and cooling jet).
 
 Temperatures in degC, everything else SI. The material and hot-end numbers below are
 ILLUSTRATIVE PLA-like / E3D-V6-like values, not a fitted grade: replace them with your
-grade's Cross-WLF (Moldflow) and DSC data. bed_contact / strand_contact are the knobs to
-calibrate against the OpenFOAM strand case (foam/strip.py).
+grade's Cross-WLF (Moldflow) and DSC data. bed_contact is fitted to a measured single PLA
+filament (data/, ./run.sh calibrate); strand_contact and side_contact are still to calibrate.
 """
 import math
 
@@ -36,8 +37,9 @@ HOTEND = {
     'nusselt': 5.78,             # fully developed plug flow, constant wall temperature
     'bore_diameter': 0.002, 'bore_length': 0.010, 'capillary_length': 0.0006,   # m
     'cone_angle': 118.0,         # included angle of the nozzle cone [deg]
-    'bed_contact': 1.0,          # scales bed conductance 2 k w / h
+    'bed_contact': 0.11,         # scales bed conductance 2 k w / h; fitted to Vanaei 2021
     'strand_contact': 1.0,       # scales strand-strand conductance k w / h
+    'side_contact': 1.0,         # scales side-by-side conductance k h / w (same layer)
 }
 BED, AIR = -1, -2                # Strip.below for segments on the bed / over nothing
 SIGMA = 5.670e-8                 # Stefan-Boltzmann [W/(m2 K4)]
@@ -99,34 +101,64 @@ class Strip:
     def __init__(self, m=PLA, he=HOTEND):
         self.m, self.he, self.n = m, he, 0
         self.mid = np.zeros((1024, 3))
+        self.half = np.zeros((1024, 2))               # half of each segment's xy vector
         self.w, self.h, self.T = np.zeros(1024), np.zeros(1024), np.zeros(1024)
         self.below = np.full(1024, AIR)               # BED, AIR or index of the strand below
+        self.side = np.full(1024, AIR)                # AIR or index of the older line beside
         self.covered = np.zeros(1024, bool)           # a strand lies on top
         self.theta = np.zeros(1024)                   # Nakamura integral of K(T) dt
         self.psi = np.zeros(1024)                     # healing integral of dt / t_rep
+        self.psi_side = np.zeros(1024)                # ... of the bond to self.side
         self.grid = {}
 
     def add(self, a, b, w, h, t0):
         """New segment a -> b [m] of width w, layer height h, laid at t0. Returns its index."""
         if self.n == len(self.T):
-            for name in ('mid', 'w', 'h', 'T', 'below', 'covered', 'theta', 'psi'):
+            for name in ('mid', 'half', 'w', 'h', 'T', 'below', 'side', 'covered', 'theta',
+                         'psi', 'psi_side'):
                 arr = getattr(self, name)
-                setattr(self, name, np.concatenate([arr, np.full_like(arr, AIR if name == 'below' else 0)]))
+                fill = AIR if name in ('below', 'side') else 0
+                setattr(self, name, np.concatenate([arr, np.full_like(arr, fill)]))
         i, mid = self.n, (np.asarray(a) + np.asarray(b)) / 2
+        u = np.asarray(b[:2], float) - np.asarray(a[:2], float)
+        length = float(np.hypot(*u))
+        u = u / length if length > 0 else u
         below, best = (BED if mid[2] < 1.5 * h else AIR), 0.75 * w
+        side, best_side = AIR, math.inf
         ix, iy = (mid[:2] // self.CELL).astype(int)
-        zt = round((mid[2] - h) / self.ZBIN)
         span = int(math.ceil(0.5 * h / self.ZBIN))
-        for key in ((ix + dx, iy + dy, zt + dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
-                    for dz in range(-span, span + 1)):
-            for j in self.grid.get(key, ()):
-                d = math.hypot(*(self.mid[j, :2] - mid[:2]))
-                if d < best and abs(self.mid[j, 2] - (mid[2] - h)) < 0.5 * h:
-                    best, below = d, j
+        for z_ref in (mid[2] - h, mid[2]):              # the layer below, then this layer
+            zt = round(z_ref / self.ZBIN)
+            for key in ((ix + dx, iy + dy, zt + dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                        for dz in range(-span, span + 1)):
+                for j in self.grid.get(key, ()):
+                    if abs(self.mid[j, 2] - z_ref) >= 0.5 * h:
+                        continue
+                    d = self.mid[j, :2] - mid[:2]
+                    if z_ref < mid[2]:
+                        # distance to segment j itself: crossing lines rarely share midpoints
+                        hv = self.half[j]
+                        hh = float(hv @ hv)
+                        f = min(1.0, max(-1.0, float(-d @ hv) / hh)) if hh > 0 else 0.0
+                        dist = math.hypot(*(-d - f * hv))
+                        if dist < best:
+                            best, below = dist, j
+                        continue
+                    # beside: parallel, off this segment's axis by about a line width and
+                    # alongside it, and not the segment this bead just came from
+                    hj = self.half[j]
+                    if (abs(float(hj @ u)) < 0.85 * math.hypot(*hj)
+                            or math.hypot(*(d + hj + u * length / 2)) < 0.1 * w):
+                        continue
+                    across, along = abs(d[0] * u[1] - d[1] * u[0]), abs(d[0] * u[0] + d[1] * u[1])
+                    if (0.3 * w < across < min(best_side, 0.6 * (w + self.w[j]))
+                            and along < max(length, w)):
+                        best_side, side = across, j
         if below >= 0:
             self.covered[below] = True
         self.grid.setdefault((ix, iy, round(mid[2] / self.ZBIN)), []).append(i)
         self.mid[i], self.w[i], self.h[i], self.T[i], self.below[i] = mid, w, h, t0, below
+        self.side[i], self.half[i] = side, u * length / 2
         self.n += 1
         return i
 
@@ -135,14 +167,20 @@ class Strip:
         n, m = self.n, self.m
         if n == 0 or dt <= 0.0:
             return
-        T, w, h, below = self.T[:n], self.w[:n], self.h[:n], self.below[:n]
+        T, w, h, below, side = self.T[:n], self.w[:n], self.h[:n], self.below[:n], self.side[:n]
         k = m['conductivity']
         cap = m['density'] * m['specific_heat'] * w * h                # J/(m K)
-        p_air = 2 * h + w * ~self.covered[:n] + w * (below == AIR)      # exposed perimeter
+        js = np.nonzero(side >= 0)[0]                                   # segments with a line beside
+        touching = np.minimum(2, (side >= 0) + np.bincount(side[js], minlength=n))
+        p_air = h * (2 - touching) + w * ~self.covered[:n] + w * (below == AIR)   # exposed
         g_bed = np.where(below == BED, self.he['bed_contact'] * 2 * k * w / h, 0.0)
-        j = np.nonzero(below >= 0)[0]                                   # segments on a strand
-        i = below[j]
-        g_con = self.he['strand_contact'] * k * w[j] / h[j]
+        # bonded pairs (j, i): on the strand below, then beside a line of the same layer
+        jb = np.nonzero(below >= 0)[0]
+        j, i = np.concatenate([jb, js]), np.concatenate([below[jb], side[js]])
+        g_con = np.concatenate([self.he['strand_contact'] * k * w[jb] / h[jb],
+                                self.he['side_contact'] * k * h[js] / w[js]])
+        psi = np.concatenate([self.psi[:n], self.psi_side[:n]])        # healing per pair kind
+        pair = np.concatenate([jb, js + n])
         eps = m['emissivity'] * SIGMA
         tk_amb = t_amb + 273.15
         g_air = h_air * p_air
@@ -174,7 +212,8 @@ class Strip:
             soft = t_int > m['glass_transition']
             t_rep = m['reptation_time'] * (zero_shear_viscosity(t_int[soft], m)
                                            / zero_shear_viscosity(m['reptation_t_ref'], m))
-            self.psi[j[soft]] += ds / t_rep
+            psi[pair[soft]] += ds / t_rep                 # each pair once
+        self.psi[:n], self.psi_side[:n] = psi[:n], psi[n:]
 
     def crystallinity(self):
         return crystallinity(self.theta[:self.n], self.m)
@@ -182,6 +221,24 @@ class Strip:
     def weld(self):
         """Healing degree 0..1 of each segment's bond to the strand below (NaN if none)."""
         return np.where(self.below[:self.n] >= 0, np.minimum(1.0, self.psi[:self.n] ** 0.25), np.nan)
+
+    def weld_side(self):
+        """Healing degree 0..1 of each segment's bond to the line beside it (NaN if none)."""
+        return np.where(self.side[:self.n] >= 0, np.minimum(1.0, self.psi_side[:self.n] ** 0.25),
+                        np.nan)
+
+
+def strand_on_bed(ages, t0, t_bed, t_amb, w, h, h_air, m=PLA, he=HOTEND):
+    """Temperature [degC] at the given ages [s, ascending] of one segment w x h [m] laid on
+    the bed at t0: the real-time model of a single strand, as measured or in the CFD."""
+    s = Strip(m, he)
+    s.add([0.0, 0.0, h], [1e-3, 0.0, h], w, h, t0)
+    out, now = [], 0.0
+    for age in ages:
+        s.step(age - now, t_amb, t_bed, h_air)
+        out.append(s.T[0])
+        now = age
+    return np.array(out)
 
 
 class Rod:

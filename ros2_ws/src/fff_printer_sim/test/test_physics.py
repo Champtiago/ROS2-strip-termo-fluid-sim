@@ -25,7 +25,8 @@ def test_segment_on_bed_matches_exact_cooling():
     s.add([0, 0, h], [1e-3, 0, h], w, h, 200.0)
     for _ in range(10):
         s.step(0.1, 25.0, 60.0, h_air=0.0)
-    rate = 2 * m['conductivity'] * w / h / (m['density'] * m['specific_heat'] * w * h)
+    rate = (ph.HOTEND['bed_contact'] * 2 * m['conductivity'] * w / h
+            / (m['density'] * m['specific_heat'] * w * h))
     assert s.T[0] == pytest.approx(60 + 140 * math.exp(-rate * 1.0), rel=0.02)
 
 
@@ -43,6 +44,54 @@ def test_new_layer_reheats_and_welds():
     weld = s.weld()
     assert np.isnan(weld[0]) and 0.0 < weld[1] <= 1.0
     assert 0.0 <= s.crystallinity().max() < 0.4
+
+
+def test_line_beside_reheats_and_welds_but_not_the_same_bead():
+    w, h = 0.45e-3, 0.2e-3
+    temps = []
+    for side_contact in (1.0, 0.0):
+        s = ph.Strip(he=dict(ph.HOTEND, side_contact=side_contact))
+        s.add([0, 0, h], [1e-3, 0, h], w, h, 200.0)
+        s.add([1e-3, 0, h], [2e-3, 0, h], w, h, 200.0)        # the same bead goes on
+        assert s.side[1] == ph.AIR
+        s.step(5.0, 25.0, 60.0, h_air=10.0)
+        cold = s.T[0]
+        s.add([1e-3, w, h], [0, w, h], w, h, 200.0)           # next line, back alongside
+        assert s.side[2] == 0
+        s.step(0.5, 25.0, 60.0, h_air=10.0)
+        temps.append(s.T[0] - cold)
+    assert temps[0] > 5.0 > 0.0 > temps[1]                     # reheated only with contact
+    s.step(20.0, 25.0, 60.0, h_air=10.0)
+    assert np.isnan(s.weld_side()[0]) and 0.0 < s.weld_side()[2] <= 1.0
+
+
+def test_turns_of_the_same_bead_are_not_a_line_beside():
+    w, h = 0.45e-3, 0.2e-3
+    s = ph.Strip()
+    s.add([0, 0, h], [0.8e-3, 0, h], w, h, 200.0)
+    s.add([0.8e-3, 0, h], [0.8e-3, 0.8e-3, h], w, h, 200.0)            # 90 degree corner
+    s.add([0.8e-3, 0.8e-3, h], [1.138e-3, 1.525e-3, h], w, h, 200.0)   # 25 degree turn
+    assert s.side[1] == s.side[2] == ph.AIR
+
+
+def test_crossing_line_rests_on_the_line_below():
+    w, h = 0.45e-3, 0.2e-3
+    s = ph.Strip()
+    s.add([0, 0, h], [0.8e-3, 0, h], w, h, 200.0)
+    s.add([0.8e-3, 0, h], [1.6e-3, 0, h], w, h, 200.0)
+    s.add([0.8e-3, -0.2e-3, 2 * h], [0.8e-3, 0.2e-3, 2 * h], w, h, 200.0)   # across the joint
+    assert s.below[2] in (0, 1)                 # 0.4 mm from both midpoints, on both lines
+
+
+def test_calibration_to_the_measured_filament():
+    from fff_printer_sim import calibrate
+    age, temp = calibrate.load_curve(calibrate.DATA)
+    assert len(age) == 48 and 190 < temp.max() < 210
+    fit = age <= 10
+    t0 = ph.melt_exit_temperature(1.8e-9, 210, 25, 1.75e-3)
+    best, err = calibrate.fit_bed_contact(age[fit], temp[fit], t0, 60.0, 25.0,
+                                          0.45e-3, 0.2e-3, 10.0)
+    assert best == pytest.approx(ph.HOTEND['bed_contact'], rel=0.05) and err < 6.0
 
 
 def test_foam_case_parameters_from_single_strip():

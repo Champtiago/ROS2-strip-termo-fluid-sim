@@ -21,6 +21,9 @@ Modes
   coupled  lite sim coupled to that CFD through preCICE: the printer waits for the CFD
            each time window and gets the strand temperature back (default G-code
            single_strip.gcode; strip.py options pass through). Case in foam_runs/coupled.
+  calibrate  fit the real-time strip model's bed contact to a measured cooling curve
+           (default: one PLA filament from Vanaei et al. 2021, data/; your own with
+           measured:=/ws/... for a CSV under ros2_ws/). Runs next to the sim.
   test     run the unit tests.
   build    build all Docker images and exit.
 
@@ -88,6 +91,7 @@ case $mode in
     lite|view|test|lab) target=lite ;;
     gazebo) target=gazebo ;;
     foam) target=foam; NAME=fff-foam ;;    # runs alongside the sim
+    calibrate) target=lite; NAME=fff-calibrate ;;
     coupled) target=foam ;;
     shell) target=gazebo; docker image inspect "$IMAGE:gazebo" >/dev/null 2>&1 || target=lite ;;
     build) build_image lite; build_image gazebo; build_image foam; exit 0 ;;
@@ -110,7 +114,7 @@ args=(--rm --init --name "$NAME" --net host --ipc host "${tty[@]}"
 [[ -n ${ROS_AUTOMATIC_DISCOVERY_RANGE:-} ]] && args+=(-e ROS_AUTOMATIC_DISCOVERY_RANGE)
 
 # Windows go to the host X server (XWayland on Wayland desktops).
-[[ $mode == test || $mode == foam ]] && headless=1
+[[ $mode == test || $mode == foam || $mode == calibrate ]] && headless=1
 if [[ $headless == 0 && -z ${DISPLAY:-} ]]; then
     echo "DISPLAY is not set, running headless." >&2
     headless=1
@@ -160,6 +164,7 @@ case $mode in
     shell)  cmd=(bash) ;;
     test)   cmd=(python3 -m pytest -q -p no:cacheprovider src/fff_printer_sim/test) ;;
     foam)   cmd=(python3 src/fff_printer_sim/foam/strip.py "${launch_args[@]}") ;;
+    calibrate) cmd=(ros2 run fff_printer_sim calibrate "${launch_args[@]}") ;;
 esac
 
 exec docker run "${args[@]}" "$IMAGE:$target" "${cmd[@]}"

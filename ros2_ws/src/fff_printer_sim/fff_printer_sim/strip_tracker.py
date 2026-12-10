@@ -196,18 +196,19 @@ class StripTracker(Node):
         t_melt = self.melt_temperature()
         dp = physics.nozzle_pressure(self.q_avg * 1e-9, t_melt,
                                      (s.nozzle_diameter or 0.4) * 1e-3, self.m, self.he)
-        below = st.below[:st.n]
-        on = below >= 0
-        frozen = on & (0.5 * (temp + temp[np.where(on, below, 0)]) < self.tg)
-        weld = st.weld()[frozen]
+        def set_welds(partner, welds):          # bonds whose interface is below Tg
+            on = partner >= 0
+            frozen = on & (0.5 * (temp + temp[np.where(on, partner, 0)]) < self.tg)
+            w = welds[frozen]
+            return f'weakest {w.min():.2f} mean {w.mean():.2f}' if len(w) else 'none yet'
         text.text = (f'layer {s.layer}  Q {s.volumetric_flow_rate:.1f} mm3/s  fan {fan:.0%}  '
                      f'{self.deposited * 1e9:.1f} mm3 laid\n'
                      f'melt {t_melt:.0f} C  nozzle dP {dp / 1e6:.2f} MPa '
                      f'(mean flow {self.q_avg:.1f} mm3/s)\n'
                      f'{int(np.sum(temp >= self.tg))}/{st.n} segments above Tg, '
                      f'coldest {temp.min():.0f} C\n'
-                     f'welds (set): weakest {weld.min() if len(weld) else float("nan"):.2f} '
-                     f'mean {weld.mean() if len(weld) else float("nan"):.2f}  '
+                     f'welds (set) to the layer below: {set_welds(st.below[:st.n], st.weld())}, '
+                     f'to the line beside: {set_welds(st.side[:st.n], st.weld_side())}\n'
                      f'crystallinity max {st.crystallinity().max():.3f}')
         self.pub.publish(MarkerArray(markers=[line, text]))
 

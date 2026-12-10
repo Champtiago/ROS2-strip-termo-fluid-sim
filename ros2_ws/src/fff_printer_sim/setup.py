@@ -29,6 +29,7 @@ setup(
             'strip_tracker = fff_printer_sim.strip_tracker:main',
             'strand_lab = fff_printer_sim.strand_lab:main',
             'cfd_bridge = fff_printer_sim.cfd_bridge:main',
+            'calibrate = fff_printer_sim.calibrate:main',
         ],
     },
 )

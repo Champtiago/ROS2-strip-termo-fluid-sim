@@ -10,7 +10,8 @@ hot nozzle. The melt enters at the hot-end exit temperature from physics.py.
 
 Writes <out>/strand.csv (shape and temperature vs distance behind the nozzle), reports mass
 conservation and compares with the real-time strip model, fitting bed_contact.
-measured:=file.csv (columns age_s,T_C) adds the error against measured data.
+measured:=file.csv (columns age_s,T_C, e.g. data/vanaei2021_single_filament.csv) adds the
+errors of the CFD and of the model against measured data.
 
 coupled:=true couples the case to the ROS 2 printer through preCICE (./run.sh coupled):
 the fffPrecice function object reads the commanded flow, speed and melt temperature from
@@ -36,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from fff_printer_sim import gcode, physics, printer
+from fff_printer_sim import calibrate, gcode, physics, printer
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE.parents[2] / 'build' / 'fffPrecice'     # /ws/build in the container
@@ -184,14 +185,8 @@ def strand_profile(case, par):
 
 def rom_curve(par, ages, w, h, bed_contact):
     """Real-time model: one segment of the CFD strand's section on the bed, same temperatures."""
-    s = physics.Strip(par['_m'], dict(par['_he'], bed_contact=bed_contact))
-    s.add([0, 0, h], [1e-3, 0, h], w, h, par['_tmelt'])
-    out, now = [], 0.0
-    for age in ages:
-        s.step(age - now, par['_tamb'], par['_tbed'], h_air=10.0)   # still air, as in the CFD
-        out.append(s.T[0])
-        now = age
-    return np.array(out)
+    return physics.strand_on_bed(ages, par['_tmelt'], par['_tbed'], par['_tamb'], w, h,
+                                 10.0, par['_m'], dict(par['_he'], bed_contact=bed_contact))
 
 
 def main(argv):
@@ -261,15 +256,19 @@ def main(argv):
         print(f'{r["age_s"]:7.3f} {r["x_mm"]:6.2f} {r["T_mean_C"]:9.1f} {r["T_top_C"]:8.1f} '
               f'{base[i]:7.1f} {fit[i]:7.1f}')
     print(f'RMSE model {rmse(base, cfd):.1f} K; fitted bed_contact:={best:.3g} gives '
-          f'{rmse(fit, cfd):.1f} K (pass it to the sim as a strip_tracker parameter)')
+          f'{rmse(fit, cfd):.1f} K. The CFD bed is a perfect isothermal wall, so this fit is '
+          f'the ideal-contact limit; the default {par["_he"]["bed_contact"]:g} is fitted to a '
+          f'measured strand (./run.sh calibrate)')
 
     if opt.get('measured'):
-        meas = np.genfromtxt(opt['measured'], delimiter=',', names=True)
-        top = np.interp(meas['age_s'], ages, [r['T_top_C'] for r in rows], right=np.nan)
-        model = rom_curve(par, meas['age_s'], w_rom, h_rom, best)
-        print(f'measured ({opt["measured"]}, {len(meas)} points): RMSE CFD surface '
-              f'{rmse(top, meas["T_C"]):.1f} K (within the simulated length), '
-              f'fitted model {rmse(model, meas["T_C"]):.1f} K')
+        a, tm = calibrate.load_curve(opt['measured'])
+        at = lambda key: np.interp(a, ages, [r[key] for r in rows], right=np.nan)   # noqa: E731
+        print(f'measured ({opt["measured"]}, {len(a)} points up to {a.max():.3g} s), RMSE:\n'
+              f'  CFD mean {rmse(at("T_mean_C"), tm):.1f} K, surface {rmse(at("T_top_C"), tm):.1f} K '
+              f'(points within the simulated {ages.max():.2g} s only)\n'
+              f'  real-time model: default bed_contact '
+              f'{rmse(rom_curve(par, a, w_rom, h_rom, par["_he"]["bed_contact"]), tm):.1f} K, '
+              f'CFD-fitted {rmse(rom_curve(par, a, w_rom, h_rom, best), tm):.1f} K')
 
 
 if __name__ == '__main__':

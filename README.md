@@ -31,6 +31,7 @@ the image.
 ./run.sh foam                                 # offline CFD of the single-strip reference case
 ./run.sh lab                                  # one vertical PLA strand, drag a heater and a cooler
 ./run.sh coupled end_s:=0.5                   # printer + CFD coupled through preCICE
+./run.sh calibrate                            # fit the strip model to a measured cooling curve
 ./run.sh --help
 ```
 
@@ -50,8 +51,8 @@ the iGPU through `/dev/dri`, and with the NVIDIA container runtime `run.sh` uses
 
 ## Your own printer
 
-The printer's build volume, axis speed caps, nozzle and filament diameters come from a
-profile. The frame, joint limits and G-code playback all follow it.
+The printer's build volume, axis speed caps, acceleration, nozzle and filament diameters come
+from a profile. The frame, joint limits and G-code playback all follow it.
 
 - **Bambu Studio, OrcaSlicer or PrusaSlicer:** slice anything for your printer, export the plain
   G-code (in Bambu Studio: Export G-code, not the `.gcode.3mf`), and run
@@ -89,10 +90,18 @@ G-code ──> gcode_player ──/printer/joint_cmd/{x,y,z,e}──> Gazebo joi
   strip stays put in the world frame. Joint values are G-code coordinates in metres: with all joints
   at 0 the nozzle tip touches the bed at frame `print_origin`. `e_joint` is the filament feed, an
   axis like X, Y and Z, so motion and extrusion come out of the same simulation step.
-- **gcode_player**: parses G0/G1/G2/G3/G4/G28/G90/G91/G92/M82/M83 plus temperature and fan
-  M-codes, and plays the moves at constant feed with per-axis speed caps. There is no acceleration
-  planning. It never lets one setpoint straddle an extrusion on/off edge, and lands a sample exactly
-  on each edge, so bead ends are exact. It runs on the node clock, so in Gazebo mode playback follows
+- **gcode_player**: parses G0/G1/G2/G3/G4/G28/G90/G91/G92/M82/M83/M204 plus temperature and fan
+  M-codes. It plays the moves with per-axis speed caps and trapezoidal speed profiles planned with
+  lookahead, as [Klipper](https://www.klipper3d.org/Kinematics.html) does:
+  - The acceleration is the profile's `acceleration` until the G-code's M204 changes it (sliced
+    G-code does this per feature), capped by `max_accel_z` along Z.
+  - Corners slow to the junction speed of Klipper's `square_corner_velocity` model.
+  - Extrusion follows the nozzle speed, so the flow drops in corners.
+  - `acceleration = 0` plays the moves at constant feed.
+
+  On the sample tower, acceleration stretches the print from 38.6 s to 42.0 s. The player never
+  lets one setpoint straddle an extrusion on/off edge, and lands a sample exactly on each edge, so
+  bead ends are exact. It runs on the node clock, so in Gazebo mode playback follows
   sim time: a slow machine slows the print instead of breaking it.
 - **strip_tracker**: builds the bead from `/joint_states`. Only filament past the high-water mark
   counts as deposited (an unretract refills the nozzle), and bead width is mass-conserving:
@@ -108,24 +117,54 @@ Plain numpy, no ROS, unit-tested; the tracker calls it at 4 Hz.
 | Cross-WLF melt | `eta0 = D1 exp(-A1 (T - D2) / (A2 + T - D2))`, `eta = eta0 / (1 + (eta0 rate / tau*)^(1-n))` |
 | Hot-end melting | exit melt temperature of plug flow through the heated zone (wall at the set point, Nu 5.78), fed with the flow averaged over 2 s. It shows the volumetric flow limit: about 210 °C at 2 mm³/s, but 167 °C at 10 and 140 °C at 15 mm³/s |
 | Nozzle flow | pressure drop through the bore, 118° cone and capillary: 0.7 MPa at 2 mm³/s, 3.2 MPa at 10 |
-| Strip cooling | one node per segment: air convection (fan), radiation, conduction to the bed or the strand below, which reheats it. Exponential-Euler sub-steps, exact for a single segment |
+| Strip cooling | one node per segment: air convection (fan), radiation, conduction to the bed or the strand below and to the parallel line beside it in the same layer. A new strand reheats the ones it touches, and touching lines shield each other's sides from the air. Exponential-Euler sub-steps, exact for a single segment |
 | Glass transition | segments above Tg count as soft (red to yellow), below as glassy (blue) |
 | Crystallization | Nakamura with a Gaussian (Ziabicki) rate. Slow for PLA, as in practice |
-| Weld healing | reptation healing `D = (int dt / t_rep(T_interface))^(1/4)` above Tg, with t_rep shifted by WLF |
+| Weld healing | reptation healing `D = (int dt / t_rep(T_interface))^(1/4)` above Tg, with t_rep shifted by WLF, for each bond to the strand below and to the line beside. It measures healing across the contact, not the contact's width (neck growth) |
 
 The label in RViz shows melt temperature, nozzle pressure, segments above Tg, the weakest and mean
-weld once set, and peak crystallinity. `color_by` switches the bead colours between `temperature`,
-`weld` and `crystallinity` while the sim runs. On the sample tower the welds come out at 0.6–0.7,
-weakest at each layer's start corner, where the layer below is oldest. A 20,000-segment print takes
-14 ms per update.
+weld once set (to the layer below and to the line beside), and peak crystallinity. `color_by`
+switches the bead colours between `temperature`, `weld` (to the layer below) and `crystallinity`
+while the sim runs.
+- **Sample tower:** the welds come out at 0.6–0.7, weakest at each layer's start corner, where the
+  layer below is oldest.
+- **`raster_patch.gcode`:** 264 of the 298 segments in each layer lie beside an older line. Those
+  side welds heal fully, since the next line arrives within a second.
+- **Cost:** a 20,000-segment print with a line beside almost every segment takes 16 ms per update.
 
 The material and hot-end numbers (`physics.PLA`, `physics.HOTEND`) are **illustrative PLA-like and
 E3D-V6-like values, not a fitted grade**. Every one is a `strip_tracker` ROS parameter: replace
-them with your grade's Cross-WLF (Moldflow) and DSC data. `bed_contact` and `strand_contact` are the
-knobs to calibrate against the CFD.
+them with your grade's Cross-WLF (Moldflow) and DSC data. The exception is `bed_contact`, fitted
+to a measured strand (below). `strand_contact` and `side_contact` stay at 1, ideal contact, until
+multi-layer data calibrates them.
+
+### Calibration against a measured strand
+
+[`data/vanaei2021_single_filament.csv`](ros2_ws/src/fff_printer_sim/data/vanaei2021_single_filament.csv)
+is the cooling curve of one PLA filament on a 60 °C platform, from Vanaei et al., J. Appl. Polym.
+Sci. 2021, [doi:10.1002/app.49747](https://doi.org/10.1002/app.49747), Fig. 5:
+- **Measurement:** an 80 µm thermocouple, 5 mm from the start of the line.
+- **Conditions:** those of `single_strip.gcode`: 210 °C nozzle, 0.2 mm layer, 20 mm/s.
+- **Digitising:** about ±0.05 s and ±0.5 °C.
+
+`./run.sh calibrate` fits `bed_contact` to its first 10 s:
+
+| `bed_contact` | RMSE over the first 10 s |
+|---|---|
+| 1, ideal contact (the old default) | 53 K |
+| 1.8, fitted to the CFD | 60 K |
+| 0.11, fitted to the measurement (the default now) | 4.8 K |
+
+The fitted model misses the measured drop in the first 0.3 s, and runs 3–5 K cold from 5 to 10 s.
+The paper attributes the slower tail to the heat of crystallization, which the model lacks. Air
+cooling isn't fitted, as the test's chamber temperature isn't reported.
+
+To fit your own curve, put a CSV with columns `age_s,T_C` under `ros2_ws/` and run
+`./run.sh calibrate measured:=/ws/my_curve.csv`. Options such as `bed_temperature:=` and
+`width_mm:=` describe your test (see `calibrate.py`).
 
 Not modelled yet:
-- contact with side-by-side lines in the same layer;
+- neck growth: the contact width between touching beads is fixed;
 - latent heat of crystallization;
 - the pressure-advance lag between filament feed and melt outflow;
 - flow-induced disentanglement.
@@ -223,10 +262,15 @@ the `air_mass` factor.
 | fitted `bed_contact` (error) | 1.8 (6.6 K) | 1.8 (6.6 K) | 2.0 (5.7 K) |
 
 The light default is within about 10% of the reference on shape and on the fitted contact. Heavy
-air changes temperatures by at most 5 K. The real-time model cools the strand too slowly with its
-default `bed_contact` 1, and about 2 fits all three runs. The default stays at 1 until the CFD is checked against measured data. The CFD keeps a
-thin air film under the middle of the strand on the bed, a VoF artefact, which slows its bed
-cooling.
+air changes temperatures by at most 5 K. Against the CFD, the real-time model needs a `bed_contact`
+of about 2 in all three runs.
+
+Against the measured strand it needs 0.11 (see
+[Calibration](#calibration-against-a-measured-strand)). The CFD cools about ten times faster than
+the measurement: it reaches 89 °C at 0.29 s, which the measured strand takes about 3.4 s to reach.
+Its bed is an isothermal wall in perfect contact, so its fit is the ideal-contact limit, and the
+default is the measured fit. The CFD also keeps a thin air film under the middle of the strand on
+the bed, a VoF artefact, which slows its bed cooling a little.
 
 Known limitation of finer meshes: from about t = 0.1 s, air in the corner between the nozzle's back
 wall and the strand top oscillates at about 0.5 m/s. It drags the melt surface's interface cells
@@ -244,14 +288,21 @@ which is where the 2 hours go.
 
 Next to try: finer cells at the nozzle edge only, or a sharper interface scheme (isoAdvector).
 
-Validation against published data needs the data. The reference studies are:
+One measured curve ships, the Vanaei filament above. Compare a CFD run with it:
+
+```bash
+./run.sh foam measured:=/ws/src/fff_printer_sim/data/vanaei2021_single_filament.csv
+```
+
+The comparison prints the CFD's error over its simulated time, and the real-time model's error over
+the whole 40 s with the default and the CFD-fitted `bed_contact`: 3.6 K and 37 K on the light run.
+A CSV of your own goes under `ros2_ws/` (mounted at `/ws`). The surface temperature (`T_top_C`) is
+the one to compare with infrared.
+
+Other studies with data worth digitising:
 - Galloway et al. 2024, a Leeds study (Ansys Fluent, moving nozzle, Cross-WLF);
 - the DTU/Spangenberg strand-shape work;
 - NIST's Seppala/Migler infrared thermography (Addit. Manuf. 2016; Soft Matter 2017).
-
-None of their data ships here. Digitise or download a temperature-vs-time curve, put the CSV under
-`ros2_ws/` (mounted at `/ws`), and pass it with `measured:=`. The surface temperature (`T_top_C`)
-is the one to compare with infrared.
 
 Not covered yet:
 - **Viscoelastic die swell.** OpenFOAM 12's built-in Giesekus/PTT models can stand in for rheoTool;
@@ -264,7 +315,9 @@ Not covered yet:
 
 Checked in both modes: the sample tower deposits 108.0 mm³ against the 108.0 mm³ the G-code
 feeds, on exactly 15 layer heights. This holds for the default printer, a 180 mm printer read from
-a Bambu-style G-code header, and a 300 × 200 × 400 mm custom profile.
+a Bambu-style G-code header, and a 300 × 200 × 400 mm custom profile. It holds again with
+acceleration on, and the single wall gets no side bonds. `raster_patch.gcode` deposits 43.2 mm³ of
+the 43.2 mm³ fed (lite).
 
 ## Coupled CFD (`./run.sh coupled`)
 
@@ -320,8 +373,8 @@ Limits:
   at the first extrusion, so use strand-like G-code such as `single_strip.gcode`. Changes of speed,
   flow and nozzle temperature during the move reach the CFD; turns don't.
 - Serial OpenFOAM only.
-- The real-time strip model shows the CFD values but doesn't use them yet. Calibration is still the
-  `bed_contact` fit printed at the end.
+- The real-time strip model shows the CFD values but doesn't use them. The `bed_contact` fit printed
+  at the end is the CFD's ideal-contact limit; the default comes from the measured strand.
 
 ## Interface for the thermo-fluid layers
 
@@ -346,14 +399,16 @@ ros2_ws/src/fff_msgs            NozzleState.msg, CfdStrand.msg
 ros2_ws/src/fff_printer_description   URDF/xacro, RViz config, view launch
 ros2_ws/src/fff_printer_sim     nodes, launch files, Gazebo world, bridge config, sample G-code,
                                 printer profiles (printer.py, config/printer_example.cfg),
-                                real-time physics (physics.py), strand lab (strand_lab.py,
+                                real-time physics (physics.py), measured cooling curve and its
+                                fit (data/, calibrate.py), strand lab (strand_lab.py,
                                 launch/lab.launch.py, rviz/strand_lab.rviz), OpenFOAM strand case (foam/),
                                 preCICE coupling (cfd_bridge.py, launch/coupled.launch.py,
                                 foam/fffPrecice/, foam/template/precice-config.xml)
 ros2_ws/foam_runs/              CFD results (not in git)
 ```
 
-Sample G-code: `square_tower.gcode` (20 mm single-wall square, 15 layers, about 40 s) and
+Sample G-code: `square_tower.gcode` (20 mm single-wall square, 15 layers, about 40 s),
+`raster_patch.gcode` (10 mm square of side-by-side lines, two crossed layers, about 20 s) and
 `single_strip.gcode` (one 60 mm straight bead at 20 mm/s, the reference case for strip studies).
 RViz has saved views (Views panel) for the whole printer and a close-up of the bed centre.
 
@@ -387,9 +442,10 @@ Occasionally X/Y/Z reach the physics one step before E, so a bead can start or e
 ## Next steps
 
 Planned from the research outline:
-1. Validate the CFD against digitised data from the reference studies, then calibrate the
-   real-time model's material and contact parameters from it.
+1. Close the tenfold gap between the CFD's bed cooling and the measured strand, for example with a
+   contact resistance on the CFD's bed. Fit air cooling once a test with a known chamber
+   temperature is digitised.
 2. Feed the coupled CFD's strand temperatures into the real-time model while printing, fitting
    `bed_contact` online instead of only showing them.
-3. A multi-layer CFD case to calibrate `strand_contact` and weld healing, as the single strand only
-   calibrates `bed_contact`.
+3. A multi-layer CFD case, or measured data, to calibrate `strand_contact`, `side_contact` and weld
+   healing, as the single strand only calibrates `bed_contact`.
