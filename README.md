@@ -3,7 +3,7 @@
 Simulation of a single FFF/FDM filament strip (melting, nozzle flow, deposition, cooling,
 Tg/crystallization, layer bonding) driven by a simulated printer in ROS 2.
 
-Three of the four planned layers are here:
+The four planned layers:
 1. **Robot host:** a 3D printer that plays G-code in ROS 2 (lite or Gazebo) and publishes where the
    nozzle is and how much melt comes out of it.
 2. **Offline truth solver:** an OpenFOAM CFD of one deposited strand, with Cross-WLF viscosity, heat
@@ -11,9 +11,8 @@ Three of the four planned layers are here:
 3. **Real-time layer in ROS:** reduced-order models for melting in the hot end, nozzle pressure,
    strip cooling with reheating by the next layer, glass transition, crystallization and weld
    healing, run on every deposited segment.
-
-The coupling layer (preCICE or `fmi_adapter`) is still to come. For now the CFD calibrates the
-real-time model offline.
+4. **Coupling:** the printer and the CFD run together through preCICE (`./run.sh coupled`). The
+   printer waits for the CFD every time window and gets the strand temperature back.
 
 ## Quick start
 
@@ -31,11 +30,12 @@ the image.
 ./run.sh exec ros2 param set /strip_tracker color_by weld   # colour by weld (or crystallinity)
 ./run.sh foam                                 # offline CFD of the single-strip reference case
 ./run.sh lab                                  # one vertical PLA strand, drag a heater and a cooler
+./run.sh coupled end_s:=0.5                   # printer + CFD coupled through preCICE
 ./run.sh --help
 ```
 
 The first run builds the image: `fff-sim:lite` is about 2 GB, `fff-sim:gazebo` about 5 GB and
-`fff-sim:foam` (ROS + OpenFOAM 12) about 3.6 GB.
+`fff-sim:foam` (ROS + OpenFOAM 12 + preCICE 3) about 4.6 GB.
 Later runs start in seconds. The ROS workspace (`ros2_ws/`) is mounted into the container
 and rebuilt incrementally on every start, so editing code never needs an image rebuild.
 
@@ -266,6 +266,63 @@ Checked in both modes: the sample tower deposits 108.0 mm³ against the 108.0 mm
 feeds, on exactly 15 layer heights. This holds for the default printer, a 180 mm printer read from
 a Bambu-style G-code header, and a 300 × 200 × 400 mm custom profile.
 
+## Coupled CFD (`./run.sh coupled`)
+
+The lite printer and the OpenFOAM strand case from the previous section run together, coupled
+through [preCICE](https://precice.org) 3.3. While the strand is extruded, the printer waits for
+the CFD every time window (20 ms of print time):
+
+```
+gcode_player ──/printer/nozzle_cmd──> cfd_bridge ══ preCICE ══> OpenFOAM (fffPrecice function object)
+     ^  strip_tracker, RViz              │    ^                   inlet flow, melt temperature, bed speed
+     └── (use_sim_time) ───── /clock ────┘    ╚══ strand temperature and section at the probe
+                                     /cfd/strand, probe label on /strip/markers
+```
+
+Each window:
+- **Printer to CFD:** the flow and print speed from the latest `/printer/nozzle_cmd`, and the melt
+  temperature that `physics.melt_exit_temperature` gives for that flow and nozzle set point. The
+  function object puts them on the inlet and bed patches.
+- **CFD to printer:** the strand's mean temperature and cross-section on the cell column at
+  `probe_mm` behind the nozzle (default 4.5 mm). `cfd_bridge` publishes them on `/cfd/strand`
+  (`fff_msgs/CfdStrand`) and labels the probe point on the bead in RViz.
+- **Clock:** `cfd_bridge` owns `/clock`. It runs in real time until the first extrusion, then moves
+  one window at a time as the CFD finishes each, and goes back to real time when the CFD ends. The
+  G-code player, strip tracker and RViz run on sim time, so the print slows to the CFD's pace
+  instead of running ahead of it.
+
+```bash
+./run.sh coupled                         # single_strip.gcode, the whole 3 s strand
+./run.sh coupled end_s:=0.5              # only its first 0.5 s
+./run.sh coupled probe_mm:=3 cells_per_d:=8   # any strip.py option passes through
+./run.sh exec ros2 topic echo /cfd/strand
+```
+
+`end_s:=0.5` takes about 1.5 minutes on this laptop, so the whole strand takes about 8. When the
+CFD ends, `strip.py` post-processes the case as in offline mode (`foam_runs/coupled/strand.csv`).
+For `end_s:=0.5` it gives the same strand and fit as the offline light run: 0.561 × 0.168 mm,
+mass ratio 0.998, fitted `bed_contact` 1.77.
+
+Why this way:
+- **Not the official preCICE OpenFOAM adapter.** Since v1.3.0 (the first for preCICE 3) it only
+  supports the OpenCFD/ESI variant, and its docs list OpenFOAM.org 12 as not ported yet.
+  `foam/fffPrecice/fffPrecice.C` is a small function object for this case instead. The first coupled
+  run compiles it against OpenFOAM 12 into `ros2_ws/build/fffPrecice`. It lands the time steps on
+  the window ends through OpenFOAM's `timeToNextAction`.
+- **Not `fmi_adapter`.** It runs FMUs (exported Modelica-style models) as ROS nodes. There's no
+  Jazzy package, and a CFD solver isn't an FMU. It would suit the real-time models, if they were
+  exported as FMUs.
+
+Limits:
+- Explicit coupling: one exchange per window, no iterations. That is enough here, because the
+  printer's command doesn't depend on the strand.
+- The case is the straight strand of the G-code's longest move, in the nozzle frame. Coupling starts
+  at the first extrusion, so use strand-like G-code such as `single_strip.gcode`. Changes of speed,
+  flow and nozzle temperature during the move reach the CFD; turns don't.
+- Serial OpenFOAM only.
+- The real-time strip model shows the CFD values but doesn't use them yet. Calibration is still the
+  `bed_contact` fit printed at the end.
+
 ## Interface for the thermo-fluid layers
 
 | Topic / frame | Type | Content |
@@ -275,21 +332,24 @@ a Bambu-style G-code header, and a 300 × 200 × 400 mm custom profile.
 | TF `print_origin` → `nozzle_tip` | tf2 | simulated tip pose |
 | `/printer/joint_cmd/{x,y,z,e}` | `std_msgs/Float64` | axis setpoints [m] (Gazebo mode); anything can drive the printer through these |
 | `/strip/markers` | `visualization_msgs/MarkerArray` | deposited bead coloured by temperature, weld or crystallinity (`color_by`), plus a stats label |
-| `/clock` | `rosgraph_msgs/Clock` | sim time at 100 Hz (Gazebo mode only) |
+| `/clock` | `rosgraph_msgs/Clock` | sim time: 100 Hz in Gazebo mode; from `cfd_bridge` in coupled mode |
+| `/cfd/strand` | `fff_msgs/CfdStrand` | coupled mode, once per window: strand temperature and section at the probe, and the flow, speed and melt temperature the CFD ran with |
 
 ## Layout
 
 ```
 run.sh                          entry point (builds the images, handles X11/GPU, mounts the workspace)
 docker/Dockerfile               BASE=lite-base | gazebo-base | foam-base (ROS 2 Jazzy,
-                                Gazebo Harmonic, OpenFOAM 12)
+                                Gazebo Harmonic, OpenFOAM 12 + preCICE 3)
 docker/entrypoint.sh            colcon build + source, then run the command
-ros2_ws/src/fff_msgs            NozzleState.msg
+ros2_ws/src/fff_msgs            NozzleState.msg, CfdStrand.msg
 ros2_ws/src/fff_printer_description   URDF/xacro, RViz config, view launch
 ros2_ws/src/fff_printer_sim     nodes, launch files, Gazebo world, bridge config, sample G-code,
                                 printer profiles (printer.py, config/printer_example.cfg),
                                 real-time physics (physics.py), strand lab (strand_lab.py,
-                                launch/lab.launch.py, rviz/strand_lab.rviz), OpenFOAM strand case (foam/)
+                                launch/lab.launch.py, rviz/strand_lab.rviz), OpenFOAM strand case (foam/),
+                                preCICE coupling (cfd_bridge.py, launch/coupled.launch.py,
+                                foam/fffPrecice/, foam/template/precice-config.xml)
 ros2_ws/foam_runs/              CFD results (not in git)
 ```
 
@@ -329,7 +389,7 @@ Occasionally X/Y/Z reach the physics one step before E, so a bead can start or e
 Planned from the research outline:
 1. Validate the CFD against digitised data from the reference studies, then calibrate the
    real-time model's material and contact parameters from it.
-2. Coupling layer through preCICE or `fmi_adapter`, with `/printer/nozzle_cmd`, `/joint_states` and
-   `/clock` as the inputs.
+2. Feed the coupled CFD's strand temperatures into the real-time model while printing, fitting
+   `bed_contact` online instead of only showing them.
 3. A multi-layer CFD case to calibrate `strand_contact` and weld healing, as the single strand only
    calibrates `bed_contact`.

@@ -55,6 +55,10 @@ def test_foam_case_parameters_from_single_strip():
     assert par['g'] / par['_dz'] == pytest.approx(round(par['g'] / par['_dz']))   # gap on cells
     assert par['Qhalf'] == pytest.approx(0.9e-9, rel=0.01)
     assert par['muTable'].count('(') == 92                                       # 91 (T mu) pairs
+    assert par['functions'] == '' and 'flowRateInletVelocity' in par['inletU']
+    cpl = strip.case_parameters({'coupled': 'true'})         # whole 60 mm move, fffPrecice on
+    assert float(cpl['endTime']) == pytest.approx(3.0)
+    assert 'probeX 0.0045;' in cpl['functions'] and 'fixedValue' in cpl['inletU']
 
 
 def test_strand_profile_measures_a_known_section(tmp_path):

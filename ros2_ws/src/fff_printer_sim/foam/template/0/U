@@ -5,7 +5,7 @@ boundaryField
 {
     bed        { type fixedValue; value uniform (@V 0 0); }
     nozzle     { type noSlip; }
-    inlet      { type flowRateInletVelocity; volumetricFlowRate @Qhalf; value uniform (0 0 0); }
+    inlet      { @inletU }
     atmosphere { type pressureInletOutletVelocity; value uniform (0 0 0); }
     symmetry   { type symmetryPlane; }
 }

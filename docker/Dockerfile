@@ -38,6 +38,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certifi
         > /etc/apt/sources.list.d/openfoam.list \
     && apt-get update && apt-get install -y --no-install-recommends openfoam${OPENFOAM} \
     && rm -rf /var/lib/apt/lists/*
+# preCICE for ./run.sh coupled: the C++ library (function object foam/fffPrecice, built
+# at run time) and its Python bindings (cfd_bridge node)
+ARG PRECICE=3.3.1
+RUN apt-get update && wget -qO /tmp/precice.deb "https://github.com/precice/precice/releases/download/v${PRECICE}/libprecice3_${PRECICE}_$(. /etc/os-release && echo $VERSION_CODENAME).deb" \
+    && apt-get install -y --no-install-recommends /tmp/precice.deb python3-pip python3-dev pkg-config \
+    && pip install --no-cache-dir --break-system-packages pyprecice==${PRECICE} \
+    && rm -rf /tmp/precice.deb /var/lib/apt/lists/*
 
 # Final image
 FROM ${BASE}

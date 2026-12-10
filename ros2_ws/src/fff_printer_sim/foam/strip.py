@@ -12,14 +12,21 @@ Writes <out>/strand.csv (shape and temperature vs distance behind the nozzle), r
 conservation and compares with the real-time strip model, fitting bed_contact.
 measured:=file.csv (columns age_s,T_C) adds the error against measured data.
 
+coupled:=true couples the case to the ROS 2 printer through preCICE (./run.sh coupled):
+the fffPrecice function object reads the commanded flow, speed and melt temperature from
+the cfd_bridge node each time window and sends back the strand at probe_mm. The run then
+lasts the whole move instead of the time the strand needs to settle.
+
 Options (key:=value): cells_per_d (6), length_mm (6), np (1, MPI ranks), out
 (/ws/foam_runs/strip, replaced on rerun), tip_diameter_mm (2.5 x nozzle), mu_max (1e5 Pa s),
-sigma (3.5e-4 N/m), air_mass (100), post_only (false), measured, plus any key of physics.PLA
-or physics.HOTEND. Run time on a 4-thread laptop: default ~1.5 min; cells_per_d:=8
+sigma (3.5e-4 N/m), air_mass (100), post_only (false), measured, coupled (false), end_s
+(simulated time), window_s (0.02, preCICE time window), probe_mm (0.75 x length_mm), plus
+any key of physics.PLA or physics.HOTEND. Run time on a 4-thread laptop: default ~1.5 min; cells_per_d:=8
 air_mass:=1 ~2 h.
 """
 import csv
 import math
+import os
 import re
 import shutil
 import string
@@ -32,6 +39,7 @@ import numpy as np
 from fff_printer_sim import gcode, physics, printer
 
 HERE = Path(__file__).resolve().parent
+BUILD = HERE.parents[2] / 'build' / 'fffPrecice'     # /ws/build in the container
 
 
 class Template(string.Template):
@@ -67,7 +75,14 @@ def case_parameters(opt):
     nf = math.ceil((xf - x0) / dx)
     nc = max(1, math.ceil((x1 - xf) / (dx * 4 / math.log(5))))         # dx growing to 5 dx
     v, u_in = speed * 1e-3, flow * 1e-9 / (math.pi * R ** 2)
-    end = 1.3 * (x1 / v + 2 * (nz * dz - g) / u_in)
+    coupled = opt.get('coupled', 'false').lower() == 'true'
+    end = move.duration if coupled else 1.3 * (x1 / v + 2 * (nz * dz - g) / u_in)
+    end = float(opt.get('end_s', end))
+    case = Path(opt.get('out', '/ws/foam_runs/strip')).resolve()
+    probe = float(opt.get('probe_mm', 0.75 * x1 * 1e3)) * 1e-3
+    if not xf < probe < x1:
+        sys.exit(f'probe_mm must lie between the nozzle edge and the end of the case '
+                 f'({xf * 1e3:.2f} to {x1 * 1e3:.2f} mm)')
     k = 273.15
     mu_max = float(opt.get('mu_max', 1e5))
     temps = np.arange(250.0, 701.0, 5.0)
@@ -78,7 +93,14 @@ def case_parameters(opt):
         'Rout': Rout, 'zInlet': nz * dz - dz / 2, 'nx': nf + nc, 'ny': math.ceil(W / dx),
         'nz': nz, 'gradeX': f'(({(xf - x0) / (x1 - x0):.6f} {nf / (nf + nc):.6f} 1) '
                             f'({(x1 - xf) / (x1 - x0):.6f} {nc / (nf + nc):.6f} 5))',
-        'V': v, 'Qhalf': flow * 1e-9 / 2, 'endTime': f'{end:.4g}', 'writeInterval': f'{end / 4:.4g}',
+        'V': v, 'Qhalf': flow * 1e-9 / 2,
+        'inletU': ('type fixedValue; value uniform (0 0 0);' if coupled      # set by fffPrecice
+                   else f'type flowRateInletVelocity; volumetricFlowRate {flow * 1e-9 / 2:.6g}; '
+                        'value uniform (0 0 0);'),
+        'functions': (f'precice {{ type fffPrecice; libs ("{BUILD}/libfffPrecice.so"); '
+                      f'config "{case}/precice-config.xml"; probeX {probe:.6g}; }}'
+                      if coupled else ''),
+        'case': case, 'window': float(opt.get('window_s', 0.02)), 'endTime': f'{end:.4g}', 'writeInterval': f'{end / 4:.4g}',
         'TambK': t_amb + k, 'TbedK': t_bed + k, 'TnozzleK': t_nozzle + k, 'TmeltK': t_melt + k,
         'rho': m['density'], 'cp': m['specific_heat'], 'k': m['conductivity'],
         'muTable': '(' + ' '.join(f'({t:g} {u:.6g})' for t, u in zip(temps, mu)) + ')',
@@ -89,7 +111,7 @@ def case_parameters(opt):
         # for post-processing and the summary
         '_m': m, '_he': he, '_speed': speed, '_flow': flow, '_h': h, '_d': d, '_tamb': t_amb,
         '_tbed': t_bed, '_tnozzle': t_nozzle, '_tmelt': t_melt, '_gcode': gpath,
-        '_line': move.line, '_dy': W / math.ceil(W / dx), '_dz': dz,
+        '_line': move.line, '_coupled': coupled, '_dy': W / math.ceil(W / dx), '_dz': dz,
     }
 
 
@@ -117,6 +139,13 @@ def run(case, *cmd, progress_to=None):
                     shown += progress_to / 20
         if proc.wait():
             sys.exit(f'{" ".join(cmd)} failed, see {log}:\n' + ''.join(open(log).readlines()[-25:]))
+
+
+def build_adapter():
+    """Compile the fffPrecice function object into BUILD (wmake skips it if unchanged)."""
+    shutil.copytree(HERE / 'fffPrecice', BUILD / 'src', dirs_exist_ok=True)
+    os.environ['FOAM_USER_LIBBIN'] = str(BUILD)
+    run(BUILD / 'src', 'wmake', 'libso')
 
 
 def read_field(path):
@@ -168,7 +197,7 @@ def rom_curve(par, ages, w, h, bed_contact):
 def main(argv):
     opt = dict(a.split(':=', 1) for a in argv if ':=' in a)
     par = case_parameters(opt)
-    case = Path(opt.get('out', '/ws/foam_runs/strip'))
+    case = par['case']
     print(f'strand from {par["_gcode"]} line {par["_line"]}: {par["_speed"]:.1f} mm/s, '
           f'{par["_flow"]:.2f} mm3/s, layer {par["_h"]:.2f} mm, nozzle {par["_d"]:.2f} mm\n'
           f'temperatures: melt {par["_tmelt"]:.1f} C (set {par["_tnozzle"]:.0f}), '
@@ -176,6 +205,8 @@ def main(argv):
     if opt.get('post_only', 'false').lower() != 'true':
         if case.exists():
             shutil.rmtree(case)
+        if par['_coupled']:
+            build_adapter()
         render(case, par, ('system', 'constant'))
         print(f'mesh: {par["nx"]} x {par["ny"]} x {par["nz"]} cells before cutting the nozzle')
         run(case, 'blockMesh')
@@ -187,6 +218,9 @@ def main(argv):
         run(case, 'setFields')
         end = float(par['endTime'])
         print(f'solving {end:.3g} s of flow (case {case})')
+        if par['_coupled']:
+            render(case, par, ('precice-config.xml',))     # last: cfd_bridge waits for it
+            print('coupled through preCICE: waiting for the ROS 2 printer (cfd_bridge)')
         if par['np'] > 1:
             run(case, 'decomposePar')
             run(case, 'mpirun', '-np', str(par['np']), 'foamRun', '-parallel', progress_to=end)
@@ -201,6 +235,10 @@ def main(argv):
         wr.writerows(rows)
 
     tail = [r for r in rows if 0.6 <= r['x_mm'] * 1e-3 / par['x1'] <= 0.9]   # clear of the outlet
+    if not tail:
+        print(f'\nt = {time} s: the strand has not reached {0.6 * par["x1"] * 1e3:.1f} mm behind '
+              f'the nozzle yet, so there is nothing to compare (simulate longer)')
+        return
     area = np.mean([r['area_mm2'] for r in tail])
     w, h = np.mean([r['width_mm'] for r in tail]), np.mean([r['height_mm'] for r in tail])
     print(f'\nt = {time} s, {len(rows)} columns -> {case / "strand.csv"}\n'
