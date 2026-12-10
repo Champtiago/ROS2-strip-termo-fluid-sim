@@ -1,0 +1,13 @@
+FoamFile { format ascii; class dictionary; object momentumTransport; }
+// Cross shear thinning on the WLF zero-shear table (physicalProperties.polymer):
+// nu = nu0 / (1 + (nu0 * strainRate / tauStar)^n), tauStar = tau*/rho, n = 1 - power-law index.
+// Giesekus or PTT would add viscoelastic die swell (tutorials/compressibleVoF/climbingRod).
+simulationType laminar;
+laminar
+{
+    model           generalisedNewtonian;
+    viscosityModel  CrossPowerLaw;
+    nuInf           0;
+    tauStar         @tauStar;
+    n               @crossExp;
+}

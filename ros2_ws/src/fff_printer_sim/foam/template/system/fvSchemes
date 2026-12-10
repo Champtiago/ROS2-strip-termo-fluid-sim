@@ -1,0 +1,17 @@
+FoamFile { format ascii; class dictionary; object fvSchemes; }
+ddtSchemes      { default Euler; }
+gradSchemes     { default Gauss linear; }
+divSchemes
+{
+    div(phi,alpha)  Gauss interfaceCompression vanLeer 1;
+    div(rhoPhi,U)   Gauss linearUpwindV grad(U);
+    div(alphaRhoPhi,e) Gauss linearUpwind grad(e);
+    div(alphaRhoPhi,T) Gauss linearUpwind grad(T);
+    div(phi,p)      Gauss upwind;
+    div(rhoPhi,K)   Gauss upwind;
+    div((((alpha.air*rho.air)*nuEff.air)*dev2(T(grad(U))))) Gauss linear;
+    div((((alpha.polymer*rho.polymer)*nuEff.polymer)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes   { default corrected; }

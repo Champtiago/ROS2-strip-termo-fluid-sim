@@ -1,6 +1,5 @@
 #!/bin/bash
-# Build the mounted workspace (incremental, a few seconds after the first run),
-# then run the requested command with everything sourced.
+# Build the mounted workspace, then run the command with everything sourced.
 set -e
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 
@@ -14,4 +13,10 @@ if [ -d /ws/src ] && [ -z "${SKIP_BUILD:-}" ]; then
 fi
 
 [ -f /ws/install/setup.bash ] && source /ws/install/setup.bash
+# OpenFOAM (foam image only). Its bashrc fails under set -e and parses the script's
+# arguments, so it is sourced with none.
+set +e
+cmd=("$@"); set --
+for f in /opt/openfoam*/etc/bashrc; do [ -f "$f" ] && source "$f"; done
+set -- "${cmd[@]}"
 exec "$@"

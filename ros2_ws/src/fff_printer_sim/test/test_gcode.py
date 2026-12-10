@@ -64,3 +64,26 @@ def test_arc_is_split_and_ends_exactly():
     assert sum(m.e for m in arc) == pytest.approx(3.0)
     assert all(abs(math.hypot(m.end[0], m.end[1]) - 10.0) < 1e-6 for m in arc)
     assert max(m.end[1] for m in arc) == pytest.approx(10.0, abs=0.01)   # CCW goes via +Y
+
+
+def test_acceleration_gives_trapezoids_and_the_flow_follows_the_speed():
+    prog = gcode.parse('G1 X10 E1 F1200', acceleration=1000.0)   # 20 mm/s, rest to rest
+    m = prog.moves[0]
+    assert m.duration == pytest.approx(0.5 + 20.0 / 1000.0)     # v/a lost speeding up + slowing
+    _, pos, vel, e_rate, _ = prog.sample(0.01)
+    assert pos[0] == pytest.approx(0.5 * 1000.0 * 0.01 ** 2)
+    assert vel[0] == pytest.approx(10.0) and e_rate == pytest.approx(1.0)   # half speed, half flow
+    _, pos, vel, _, e_total = prog.sample(m.duration)
+    assert pos[0] == pytest.approx(10.0) and e_total == pytest.approx(1.0)
+    short = gcode.parse('G1 X0.1 F1200', acceleration=1000.0).moves[0]       # never at 20 mm/s
+    assert short.vp == pytest.approx(10.0) and short.duration == pytest.approx(0.02)
+
+
+def test_lookahead_keeps_speed_on_straight_joins_and_slows_for_corners():
+    assert gcode.parse('G1 X5 F1200\nG1 X10', acceleration=1000.0).duration == pytest.approx(0.52)
+    corner = gcode.parse('G1 X10 F1200\nG1 Y10', acceleration=1000.0, square_corner_velocity=5.0)
+    assert corner.moves[0].v1 == pytest.approx(5.0) == corner.moves[1].v0
+    reverse = gcode.parse('G1 X10 F1200\nG1 X0', acceleration=1000.0)
+    assert reverse.moves[0].v1 == 0.0
+    assert gcode.parse('M204 S4000\nG1 X10 F1200', acceleration=1000.0).moves[0].accel == 4000.0
+    assert gcode.parse('M204 S4000\nG1 X10 F1200').moves[0].accel == 0.0   # constant speed

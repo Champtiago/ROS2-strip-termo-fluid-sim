@@ -1,0 +1,19 @@
+FoamFile { format ascii; class dictionary; object physicalProperties; }
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport tabulated; thermo eIcoTabulated;
+    equationOfState icoTabulated; specie specie; energy sensibleInternalEnergy;
+}
+// OpenFOAM 12 reads tabulated mu and kappa as (T value) lists. WLF transport is not used
+// because it derives kappa from mu.
+mixture
+{
+    specie          { molWeight 100; }
+    equationOfState { rho { values ((200 @rho) (800 @rho)); } }
+    thermodynamics  { hf 0; sf 0; Cv { values ((200 @cp) (800 @cp)); } }
+    transport
+    {
+        mu    { values @muTable; }      // zero-shear WLF viscosity [Pa s] vs T [K]
+        kappa { values ((200 @k) (800 @k)); }
+    }
+}

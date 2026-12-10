@@ -1,0 +1,17 @@
+FoamFile { format ascii; class dictionary; object blockMeshDict; }
+// Nozzle frame: nozzle axis on z, bed z = 0 sliding in +x at the print speed,
+// half domain (symmetry plane y = 0). Lengths in metres.
+convertToMeters 1;
+vertices
+(
+    (@x0 0 0) (@x1 0 0) (@x1 @W 0) (@x0 @W 0)
+    (@x0 0 @H) (@x1 0 @H) (@x1 @W @H) (@x0 @W @H)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (@nx @ny @nz) simpleGrading (@gradeX 1 1) );
+boundary
+(
+    bed        { type wall;          faces ((0 3 2 1)); }
+    symmetry   { type symmetryPlane; faces ((0 1 5 4)); }
+    atmosphere { type patch;         faces ((4 5 6 7) (3 7 6 2) (0 4 7 3) (1 2 6 5)); }
+    nozzle     { type wall;          faces (); }      // filled by subsetMesh
+);

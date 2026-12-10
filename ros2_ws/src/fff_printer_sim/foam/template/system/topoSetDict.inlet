@@ -1,0 +1,8 @@
+FoamFile { format ascii; class dictionary; object topoSetDict; }
+// Melt inlet = top faces inside the nozzle bore.
+actions
+(
+    { name inletFaces; type faceSet; action new; source patchToFace; patch atmosphere; }
+    { name inletFaces; type faceSet; action subset; source cylinderToFace;
+      point1 (0 0 @zInlet); point2 (0 0 @Htop); radius @R; }
+);

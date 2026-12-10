@@ -1,0 +1,61 @@
+# One PLA filament on the platform: temperature against time since deposition, measured
+# 5 mm from the start of the line with an 80 um K-type thermocouple (+-2 C).
+# Source: H. R. Vanaei, M. Shirinbayan, S. F. Costa, F. M. Duarte, J. A. Covas, M. Deligant,
+# S. Khelladi, A. Tcharkhtchi, "Experimental study of PLA thermal behavior during fused
+# filament fabrication", J. Appl. Polym. Sci. 138 (2021) e49747, doi:10.1002/app.49747,
+# Fig. 5, "Experimental results".
+# Process (their Table 1): PLA 1.75 mm, nozzle 0.4 mm, liquefier 210 C, platform 60 C set
+# (50-60 C measured during the test), 20 mm/s, layer 0.2 mm, closed chamber, ambient not
+# reported. Same conditions as gcode/single_strip.gcode.
+# Digitised from the published figure: axes calibrated on the ticks, each marker centre
+# fitted with a disc (markers under the model curves included); about +-0.05 s, +-0.5 C.
+# After about 12 s the curve follows the platform drifting from 60 to 50 C.
+age_s,T_C
+0.20,196.8
+0.22,180.2
+0.50,170.3
+0.78,159.2
+0.98,151.1
+1.32,140.3
+1.54,131.3
+1.85,120.4
+2.05,110.9
+2.53,102.2
+3.05,95.4
+3.71,84.5
+5.01,73.6
+6.01,69.1
+7.01,65.7
+8.02,63.2
+9.02,61.6
+9.99,60.1
+11.00,59.8
+12.02,59.5
+13.01,58.1
+14.01,57.9
+14.98,57.4
+15.98,57.2
+17.01,56.4
+17.99,56.3
+18.99,56.0
+19.98,55.5
+20.98,54.9
+21.98,54.8
+22.98,54.6
+24.00,54.2
+24.99,53.8
+25.98,53.5
+26.99,53.4
+27.99,52.9
+28.99,52.7
+29.99,52.6
+30.97,52.5
+31.96,52.4
+32.99,52.0
+33.97,51.5
+34.98,51.1
+35.99,50.7
+36.96,50.4
+37.98,50.0
+38.97,49.9
+39.90,49.9

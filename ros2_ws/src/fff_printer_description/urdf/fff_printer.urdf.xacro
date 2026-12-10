@@ -1,20 +1,16 @@
 <?xml version="1.0"?>
 <!--
-  Generic fixed-bed Cartesian FFF printer (gantry moves in Z, Y and X; the bed never moves,
-  so a deposited strip stays put in the world frame).
+  Fixed-bed Cartesian FFF printer: the gantry moves in Z, Y and X, the bed is static.
 
-  Convention: with all joints at 0 the nozzle tip sits on the bed at the front-left corner
-  of the build volume (frame print_origin). Joint values are G-code coordinates in metres:
+  With all joints at 0 the nozzle tip is on the bed at the front-left corner of the build
+  volume (frame print_origin). Joint values are G-code coordinates in metres:
       nozzle_tip = print_origin + (x_joint, y_joint, z_joint)
-  e_joint is the filament feed of a Bowden extruder on the frame (cumulative filament
-  pushed, metres): an axis like the others, so extrusion and motion come out of the same
-  simulation step. It hangs off the static frame, not the carriage, so gantry jumps in
-  Gazebo cannot disturb it.
+  e_joint is the cumulative filament fed by a Bowden extruder on the frame [m].
 
-  Primitives only (no meshes), so it loads in RViz and Gazebo without resource paths.
-  xacro args:  gazebo:=true  adds the gz-sim joint controller / joint state plugins.
-               bed_x/y/z, v_xy/z/e  printer size and speeds; the launch files set them from
-               a printer profile (fff_printer_sim/printer.py). The frame scales with the bed.
+  Primitives only, no meshes.
+  xacro args:  gazebo:=true         adds the gz-sim joint controller and joint state plugins
+               bed_x/y/z, v_xy/z/e  build volume and speeds, set by the launch files from the
+                                    printer profile (fff_printer_sim/printer.py)
 -->
 <robot name="fff_printer" xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:arg name="gazebo" default="false"/>
@@ -34,11 +30,8 @@
   <xacro:property name="fh" value="${bed_top + bz + 0.27}"/>    <!-- frame height -->
   <xacro:property name="prof" value="0.02"/>      <!-- 20x20 extrusion profile -->
   <xacro:property name="rail_z" value="0.085"/>   <!-- gantry rail height above the nozzle tip -->
-  <!-- Joint velocity limits [m/s]. The machine's real speeds are enforced by the G-code
-       planner (gcode_player max_speed_*, default 500 / 20 / 120 mm/s). These are 10x
-       higher on purpose: Gazebo's controller then reaches each 50 Hz setpoint in one 2 ms
-       physics step, while a tighter limit makes that axis trail the others within a
-       setpoint period (with v_z = 0.02 the first bead of a layer started 0.1 mm high). -->
+  <!-- Joint velocity limits [m/s], 10x the printer's speed caps (the G-code player enforces
+       the real ones). With tighter limits an axis lags its 50 Hz setpoints in Gazebo. -->
   <xacro:property name="v_xy" value="$(arg v_xy)"/>
   <xacro:property name="v_z" value="$(arg v_z)"/>
   <xacro:property name="v_e" value="$(arg v_e)"/>
@@ -77,7 +70,7 @@
     </inertial>
   </xacro:macro>
 
-  <!-- ===================== static frame + bed ===================== -->
+  <!-- Static frame + bed -->
   <link name="world"/>
   <joint name="world_fixed" type="fixed">
     <parent link="world"/>
@@ -118,7 +111,7 @@
     <origin xyz="${-bx/2} ${-by/2} ${bed_top}" rpy="0 0 0"/>
   </joint>
 
-  <!-- ===================== Z: gantry frame (two Y rails) ===================== -->
+  <!-- Z: gantry frame (two Y rails) -->
   <joint name="z_joint" type="prismatic">
     <parent link="base_link"/>
     <child link="z_gantry"/>
@@ -136,7 +129,7 @@
     <xacro:box_inertial m="2.0" x="${2*fw}" y="${2*fw}" z="0.04" xyz="0 0 ${rail_z}"/>
   </link>
 
-  <!-- ===================== Y: X-beam riding on the Y rails ===================== -->
+  <!-- Y: X-beam riding on the Y rails -->
   <joint name="y_joint" type="prismatic">
     <parent link="z_gantry"/>
     <child link="y_carriage"/>
@@ -152,7 +145,7 @@
     <xacro:box_inertial m="0.8" x="${2*fw}" y="0.05" z="0.03" xyz="0 0 ${rail_z+0.02}"/>
   </link>
 
-  <!-- ===================== X: print head (frame origin = nozzle tip) ===================== -->
+  <!-- X: print head (frame origin = nozzle tip) -->
   <joint name="x_joint" type="prismatic">
     <parent link="y_carriage"/>
     <child link="x_carriage"/>
@@ -183,7 +176,7 @@
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </joint>
 
-  <!-- ===================== E: Bowden filament feed (no visual) ===================== -->
+  <!-- E: Bowden filament feed (no visual) -->
   <joint name="e_joint" type="prismatic">
     <parent link="base_link"/>
     <child link="filament"/>
@@ -196,10 +189,9 @@
     <xacro:box_inertial m="0.01" x="0.01" y="0.01" z="0.01" xyz="0 0 0"/>
   </link>
 
-  <!-- ===================== Gazebo (gz-sim) ===================== -->
+  <!-- Gazebo (gz-sim) -->
   <xacro:if value="$(arg gazebo)">
-    <!-- Velocity-command mode moves the joint onto the setpoint each step (capped at
-         cmd_max = the joint velocity limit), so the head tracks the G-code player. -->
+    <!-- velocity-command mode, capped at the joint velocity limit -->
     <xacro:macro name="gz_axis" params="axis v">
       <plugin filename="gz-sim-joint-position-controller-system"
               name="gz::sim::systems::JointPositionController">
@@ -215,7 +207,7 @@
       <plugin filename="gz-sim-joint-state-publisher-system"
               name="gz::sim::systems::JointStatePublisher">
         <topic>/printer/joint_states</topic>
-        <update_rate>100</update_rate>   <!-- not every 2 ms step: keeps ROS nodes light -->
+        <update_rate>100</update_rate>
       </plugin>
       <xacro:gz_axis axis="x" v="${v_xy}"/>
       <xacro:gz_axis axis="y" v="${v_xy}"/>
@@ -223,10 +215,8 @@
       <xacro:gz_axis axis="e" v="${v_e}"/>
     </gazebo>
 
-    <!-- Lead-screw Z and belt XY axes hold position whatever the load, so gravity on the
-         moving gantry is switched off. Required, not cosmetic: with gravity on, DART never
-         applies the velocity command to z_joint and the gantry stays on its lower limit
-         (seen with Gazebo Harmonic 8.x / gz-physics 7). The rest of the world keeps gravity. -->
+    <!-- Gravity off on the moving gantry: with it on, DART never applies the velocity
+         command to z_joint (Gazebo Harmonic 8.x). -->
     <gazebo reference="z_gantry"><gravity>false</gravity></gazebo>
     <gazebo reference="y_carriage"><gravity>false</gravity></gazebo>
     <gazebo reference="x_carriage"><gravity>false</gravity></gazebo>

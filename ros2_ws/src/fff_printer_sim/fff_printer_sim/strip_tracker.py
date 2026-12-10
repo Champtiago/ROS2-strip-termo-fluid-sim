@@ -1,22 +1,18 @@
-"""Deposited-strip tracker with a PLACEHOLDER lumped cooling model.
+"""Deposited-strip tracker.
 
-Records the bead from /joint_states: nozzle tip = print_origin + (x, y, z) joints and
-filament fed = e joint, both from the same step (Gazebo physics, or the player in lite),
-so motion and extrusion can never drift apart. Each segment is mass-conserving:
+Builds the bead from /joint_states: nozzle tip = print_origin + (x, y, z) joints, filament
+fed = e joint. Segment width conserves volume:
 
-    width w = filament volume fed over the segment / (segment length * layer height)
+    w = filament volume fed over the segment / (segment length * layer height)
 
-and is coloured by a lumped-capacitance temperature:
+Each segment starts at the hot end's melt exit temperature and then evolves in
+physics.Strip. Layer height, flow, temperatures and fan come from /printer/nozzle_cmd.
+Material and hot-end parameters are ROS parameters named as in physics.PLA / physics.HOTEND.
 
-    dT/dt = -(h P / (rho c A)) (T - T_amb),     h = h_free + fan * h_fan
-    A = w * layer_height,  P = w + 2 * layer_height   (top + sides; contact below ignored)
-
-This marks the slot for the real-time reduced-order thermal layer. It is NOT a
-validated model: no conduction to the bed or previous layer, no reheating, no latent heat.
-Layer height, nozzle temperature and fan come from /printer/nozzle_cmd.
-
-Publishes /strip/markers (visualization_msgs/MarkerArray):
-  red -> yellow : above Tg (still soft),  blue : below Tg (glassy).
+Publishes /strip/markers (visualization_msgs/MarkerArray), coloured by parameter color_by:
+  temperature   : red -> yellow above Tg (soft), blue below Tg (glassy)
+  weld          : red (no healing) -> green (fully healed bond to the strand below)
+  crystallinity : red (amorphous) -> green (cryst_max)
 """
 import math
 
@@ -30,6 +26,7 @@ from std_msgs.msg import ColorRGBA
 from visualization_msgs.msg import Marker, MarkerArray
 
 from fff_msgs.msg import NozzleState
+from fff_printer_sim import physics
 
 JOINTS = ('x_joint', 'y_joint', 'z_joint', 'e_joint')
 
@@ -44,23 +41,23 @@ class StripTracker(Node):
         self.max_dry_gap = p('max_dry_gap', 0.002)               # m of travel that ends a bead
         self.min_display_width = p('min_display_width', 0.0008)  # m, thinner lines vanish
         self.default_layer_h = p('default_layer_height', 0.2)    # mm
-        # PLA-like defaults; override per material.
-        self.rho = p('density', 1240.0)               # kg/m^3
-        self.cp = p('specific_heat', 1800.0)          # J/(kg K)
         self.h_free = p('h_free', 10.0)               # W/(m^2 K), natural convection
         self.h_fan = p('h_fan', 80.0)                 # W/(m^2 K) added at 100 % fan
         self.t_amb = p('ambient_temperature', 25.0)   # degC
-        self.tg = p('glass_transition', 60.0)         # degC
         self.t_default = p('default_nozzle_temperature', 210.0)
+        p('color_by', 'temperature')                  # temperature | weld | crystallinity
+        self.melt_tau = p('melt_time_constant', 2.0)  # s, flow averaging for the melt model
+        self.q_avg, self.t_state = 0.0, None          # averaged flow [mm3/s], last stamp [s]
         rate = p('publish_rate', 4.0)
+        self.m = {k: p(k, v) for k, v in physics.PLA.items()}
+        self.he = {k: p(k, v) for k, v in physics.HOTEND.items()}
+        self.tg = self.m['glass_transition']
 
-        self.n = 0
-        self.seg = np.zeros((1024, 2, 3))   # segment endpoints [m]
-        self.temp = np.zeros(1024)          # degC
-        self.k = np.zeros(1024)             # P / (rho c A) [m^2 K / J]
-        self.width = np.zeros(1024)         # m
+        self.strip = physics.Strip(self.m, self.he)
         self.points = []                    # cached marker points, 2 per segment
         self.rgba = []                      # cached marker colours, 2 per segment
+        self.shown = np.zeros(0)            # value each cached colour was made from
+        self.color_by = None
         self.t_hot = self.t_default
         self.state = None       # latest NozzleState (layer height, temperatures, fan)
         self.laying = False     # inside a bead
@@ -72,11 +69,18 @@ class StripTracker(Node):
         self.deposited = 0.0    # total volume laid down [m^3]
         self.t_prev = None
 
-        self.create_subscription(NozzleState, '/printer/nozzle_cmd',
-                                 lambda m: setattr(self, 'state', m), 10)
+        self.create_subscription(NozzleState, '/printer/nozzle_cmd', self.on_state, 10)
         self.create_subscription(JointState, '/joint_states', self.on_joints, 50)
         self.pub = self.create_publisher(MarkerArray, '/strip/markers', 10)
         self.create_timer(1.0 / rate, self.tick)
+
+    def on_state(self, msg):
+        self.state = msg
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if self.t_state is not None and t > self.t_state:
+            a = 1.0 - math.exp(-(t - self.t_state) / self.melt_tau)
+            self.q_avg += a * (max(msg.volumetric_flow_rate, 0.0) - self.q_avg)
+        self.t_state = t
 
     def on_joints(self, msg):
         q = dict(zip(msg.name, msg.position))
@@ -86,22 +90,20 @@ class StripTracker(Node):
         e = q['e_joint']
         if self.e_max is None:
             self.e_max, self.prev_tip = e, tip
-        # Only filament beyond the high-water mark leaves the nozzle: an unretract just
-        # refills what the retract pulled back.
+        # only filament past the high-water mark leaves the nozzle (an unretract refills it)
         fed = max(0.0, e - self.e_max)
         self.e_max = max(self.e_max, e)
         prev, self.prev_tip = self.prev_tip, tip
         step = float(np.linalg.norm(tip - prev))
         if fed <= 1e-12 or self.state is None:
-            # Not feeding. A retract or a real travel ends the bead; a short dry step is
-            # kept (one tick's setpoints can reach Gazebo in different physics steps).
+            # not feeding: a retract or a travel longer than max_dry_gap ends the bead
             self.dry += step
             if self.laying and (self.dry > self.max_dry_gap or e < self.e_max - 1e-9):
                 self.lay(self.fed_tip)    # bead ends where the feed stopped, tail included
                 self.laying = False
             return
         self.dry = 0.0
-        if not self.laying:   # the player puts a sample on the feed edge: the bead starts there
+        if not self.laying:   # bead starts at the feed edge
             self.laying, self.last, self.volume = True, prev, 0.0
         self.fed_tip = tip
         fil_d = (self.state.filament_diameter or 1.75) * 1e-3
@@ -116,24 +118,35 @@ class StripTracker(Node):
             nozzle = (self.state.nozzle_diameter or 0.4) * 1e-3
             layer_h = (self.state.layer_height or self.default_layer_h) * 1e-3
             w = min(max(self.volume / (length * layer_h), 0.5 * nozzle), 3.0 * nozzle)
-            self.t_hot = self.state.nozzle_temperature_target or self.t_default
-            self.append(self.last, tip, self.t_hot,
-                        (w + 2 * layer_h) / (self.rho * self.cp * w * layer_h), w)
+            self.strip.add(self.last, tip, w, layer_h, self.melt_temperature())
+            self.points += [Point(x=x, y=y, z=z) for x, y, z in (self.last, tip)]
         self.deposited += self.volume
         self.last, self.volume = tip, 0.0
 
-    def append(self, a, b, temp, k, w):
-        if self.n == len(self.temp):
-            grow = lambda arr: np.concatenate([arr, np.zeros_like(arr)])  # noqa: E731
-            self.seg, self.temp, self.k, self.width = map(
-                grow, (self.seg, self.temp, self.k, self.width))
-        self.seg[self.n] = (a, b)
-        self.temp[self.n], self.k[self.n], self.width[self.n] = temp, k, w
-        self.n += 1
-        self.points += [Point(x=x, y=y, z=z) for x, y, z in (a, b)]
+    def melt_temperature(self):
+        s = self.state
+        self.t_hot = s.nozzle_temperature_target or self.t_default
+        return physics.melt_exit_temperature(
+            self.q_avg * 1e-9, self.t_hot, self.t_amb,
+            (s.filament_diameter or 1.75) * 1e-3, self.m, self.he)
 
-    def colors(self, temp):
-        """Above Tg: yellow (Tg) -> red (nozzle T). Below Tg: dark blue (ambient) -> light blue."""
+    def values(self, mode):
+        """Colour field per segment and the change that is worth re-colouring for."""
+        st = self.strip
+        if mode == 'weld':
+            return np.nan_to_num(st.weld(), nan=-1.0), 0.01
+        if mode == 'crystallinity':
+            return st.crystallinity() / self.m['cryst_max'], 0.01
+        return st.T[:st.n].copy(), 0.5
+
+    def colors(self, v, mode):
+        if mode != 'temperature':   # 0 red -> 1 green; -1 (no strand below) grey
+            v = np.clip(v, -1.0, 1.0)
+            none = v < 0
+            return np.stack([np.where(none, 0.5, 1.0 - v), np.where(none, 0.5, v),
+                             np.where(none, 0.5, 0.15)], axis=1)
+        temp = v
+        # Above Tg: yellow (Tg) -> red (nozzle T). Below Tg: dark blue (ambient) -> light blue.
         hot = np.clip((temp - self.tg) / max(self.t_hot - self.tg, 1.0), 0.0, 1.0)
         cold = np.clip((temp - self.t_amb) / max(self.tg - self.t_amb, 1.0), 0.0, 1.0)
         soft = temp >= self.tg
@@ -145,40 +158,63 @@ class StripTracker(Node):
     def tick(self):
         now = self.get_clock().now().nanoseconds * 1e-9
         dt, self.t_prev = (now - self.t_prev if self.t_prev is not None else 0.0), now
-        if self.n == 0 or now == 0.0:
+        st, s = self.strip, self.state
+        if st.n == 0 or now == 0.0 or s is None:
             return
-        fan = self.state.fan_speed if self.state else 0.0
-        h = self.h_free + fan * self.h_fan
-        temp = self.temp[:self.n]
-        temp[:] = self.t_amb + (temp - self.t_amb) * np.exp(-h * self.k[:self.n] * max(dt, 0.0))
+        fan = s.fan_speed
+        st.step(dt, self.t_amb, s.bed_temperature_target or self.t_amb,
+                self.h_free + fan * self.h_fan)
+        temp = st.T[:st.n]
 
         stamp = self.get_clock().now().to_msg()
         line = Marker(type=Marker.LINE_LIST, action=Marker.ADD, ns='strip', id=0)
         line.header.frame_id, line.header.stamp = self.frame, stamp
         line.pose.orientation.w = 1.0
-        line.scale.x = max(float(np.mean(self.width[:self.n])), self.min_display_width)
-        # Rebuild colours only from the oldest segment that is still cooling (older ones,
-        # within 0.5 C of ambient, keep their colour): cheap even for long prints.
-        warm = np.nonzero(temp > self.t_amb + 0.5)[0]
-        i0 = min(int(warm[0]) if len(warm) else self.n, len(self.rgba) // 2)
+        line.scale.x = max(float(np.mean(st.w[:st.n])), self.min_display_width)
+        # recolour from the oldest segment whose value changed
+        mode = self.get_parameter('color_by').value
+        if mode != self.color_by:
+            self.color_by, self.shown = mode, np.zeros(0)
+        v, tol = self.values(mode)
+        old = self.shown
+        moved = np.nonzero(np.abs(v[:len(old)] - old) > tol)[0]
+        i0 = int(moved[0]) if len(moved) else len(old)
+        self.shown = np.concatenate([old[:i0], v[i0:]])
         self.rgba[2 * i0:] = [ColorRGBA(r=r, g=g, b=b, a=1.0)
-                              for r, g, b in np.repeat(self.colors(temp[i0:]), 2, axis=0)]
+                              for r, g, b in np.repeat(self.colors(v[i0:], mode), 2, axis=0)]
         line.points, line.colors = self.points, self.rgba
 
-        text = Marker(type=Marker.TEXT_VIEW_FACING, action=Marker.ADD, ns='strip', id=1)
+        text = Marker(type=Marker.TEXT_VIEW_FACING, action=Marker.ADD, ns='label', id=0)
         text.header.frame_id, text.header.stamp = self.frame, stamp
-        pts = self.seg[:self.n].reshape(-1, 3)        # label beside the print, clear of the head
-        lo, hi = pts.min(axis=0), pts.max(axis=0)
-        text.pose.position.x, text.pose.position.y, text.pose.position.z = (
-            hi[0] + 0.02, lo[1] - 0.01, hi[2] + 0.01)
-        text.pose.orientation.w = 1.0
-        text.scale.z = 0.006
+        size = 0.006                                  # character height [m]
+        text.scale.x = text.scale.y = text.scale.z = size     # RViz scales text by all three
         text.color = ColorRGBA(r=1.0, g=1.0, b=1.0, a=1.0)
-        s = self.state
+        t_melt = self.melt_temperature()
+        dp = physics.nozzle_pressure(self.q_avg * 1e-9, t_melt,
+                                     (s.nozzle_diameter or 0.4) * 1e-3, self.m, self.he)
+        def set_welds(partner, welds):          # bonds whose interface is below Tg
+            on = partner >= 0
+            frozen = on & (0.5 * (temp + temp[np.where(on, partner, 0)]) < self.tg)
+            w = welds[frozen]
+            return f'weakest {w.min():.2f} mean {w.mean():.2f}' if len(w) else 'none yet'
         text.text = (f'layer {s.layer}  Q {s.volumetric_flow_rate:.1f} mm3/s  fan {fan:.0%}  '
                      f'{self.deposited * 1e9:.1f} mm3 laid\n'
-                     f'{int(np.sum(temp >= self.tg))}/{self.n} segments above Tg, '
-                     f'coldest {temp.min():.0f} C') if s else ''
+                     f'melt {t_melt:.0f} C  nozzle dP {dp / 1e6:.2f} MPa '
+                     f'(mean flow {self.q_avg:.1f} mm3/s)\n'
+                     f'{int(np.sum(temp >= self.tg))}/{st.n} segments above Tg, '
+                     f'coldest {temp.min():.0f} C\n'
+                     f'welds (set) to the layer below: {set_welds(st.below[:st.n], st.weld())}\n'
+                     f'welds (set) to the line beside: {set_welds(st.side[:st.n], st.weld_side())}\n'
+                     f'crystallinity max {st.crystallinity().max():.3f}')
+        # RViz centres text on its position: start it 1 cm right of the print, above the bed
+        # (its characters are about 0.5 size wide, its lines 1.8 size apart)
+        lines = text.text.split('\n')
+        pts = st.mid[:st.n]
+        lo, hi = pts.min(axis=0), pts.max(axis=0)
+        text.pose.position.x = hi[0] + 0.01 + 0.5 * 0.5 * size * max(map(len, lines))
+        text.pose.position.y = 0.5 * (lo[1] + hi[1])
+        text.pose.position.z = hi[2] + 0.5 * 1.8 * size * len(lines) + 0.005
+        text.pose.orientation.w = 1.0
         self.pub.publish(MarkerArray(markers=[line, text]))
 
 

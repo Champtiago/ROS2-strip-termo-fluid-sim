@@ -1,0 +1,13 @@
+FoamFile { format ascii; class dictionary; object physicalProperties; }
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState rhoConst; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie          { molWeight 28.9; }
+    equationOfState { rho @rhoAir; }
+    thermodynamics  { Cp @cpAir; hf 0; }
+    transport       { mu 1.84e-05; Pr @prAir; }   // rho*Cp and kappa = Cp*mu/Pr stay real
+}

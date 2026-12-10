@@ -1,6 +1,5 @@
 # ros_gz_bridge topics. The joint topics are set by the gz plugins in the URDF (gazebo:=true).
-# Gazebo publishes its clock every physics step (500 Hz); gazebo.launch.py republishes
-# it as /clock at 100 Hz so every use_sim_time Python node is not woken 500 times a second.
+# The 500 Hz Gazebo clock is republished as /clock at 100 Hz by gazebo.launch.py.
 - ros_topic_name: /gz/clock
   gz_topic_name: /clock
   ros_type_name: rosgraph_msgs/msg/Clock

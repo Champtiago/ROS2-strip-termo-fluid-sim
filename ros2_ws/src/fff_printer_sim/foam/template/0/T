@@ -1,0 +1,11 @@
+FoamFile { format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0];
+internalField uniform @TambK;
+boundaryField
+{
+    bed        { type fixedValue; value uniform @TbedK; }
+    nozzle     { type fixedValue; value uniform @TnozzleK; }
+    inlet      { type fixedValue; value uniform @TmeltK; }
+    atmosphere { type inletOutlet; inletValue uniform @TambK; value uniform @TambK; }
+    symmetry   { type symmetryPlane; }
+}

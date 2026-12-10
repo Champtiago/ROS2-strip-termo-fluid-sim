@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- strip.py coupled:=true. Printer = ROS 2 cfd_bridge, Fluid = OpenFOAM with fffPrecice.
+     One vertex per side; Fluid maps both ways. Serial explicit: each window the printer
+     sends its command first, then the CFD solves the window and answers. -->
+<precice-configuration>
+  <log>
+    <sink filter="%Severity% > info" />
+  </log>
+
+  <data:scalar name="FlowRate" />
+  <data:scalar name="PrintSpeed" />
+  <data:scalar name="MeltTemperature" />
+  <data:scalar name="StrandTemperature" />
+  <data:scalar name="StrandArea" />
+
+  <mesh name="Printer-Mesh" dimensions="3">
+    <use-data name="FlowRate" />
+    <use-data name="PrintSpeed" />
+    <use-data name="MeltTemperature" />
+    <use-data name="StrandTemperature" />
+    <use-data name="StrandArea" />
+  </mesh>
+
+  <mesh name="Fluid-Mesh" dimensions="3">
+    <use-data name="FlowRate" />
+    <use-data name="PrintSpeed" />
+    <use-data name="MeltTemperature" />
+    <use-data name="StrandTemperature" />
+    <use-data name="StrandArea" />
+  </mesh>
+
+  <participant name="Printer">
+    <provide-mesh name="Printer-Mesh" />
+    <write-data name="FlowRate" mesh="Printer-Mesh" />
+    <write-data name="PrintSpeed" mesh="Printer-Mesh" />
+    <write-data name="MeltTemperature" mesh="Printer-Mesh" />
+    <read-data name="StrandTemperature" mesh="Printer-Mesh" />
+    <read-data name="StrandArea" mesh="Printer-Mesh" />
+  </participant>
+
+  <participant name="Fluid">
+    <provide-mesh name="Fluid-Mesh" />
+    <receive-mesh name="Printer-Mesh" from="Printer" />
+    <read-data name="FlowRate" mesh="Fluid-Mesh" />
+    <read-data name="PrintSpeed" mesh="Fluid-Mesh" />
+    <read-data name="MeltTemperature" mesh="Fluid-Mesh" />
+    <write-data name="StrandTemperature" mesh="Fluid-Mesh" />
+    <write-data name="StrandArea" mesh="Fluid-Mesh" />
+    <mapping:nearest-neighbor direction="read" from="Printer-Mesh" to="Fluid-Mesh"
+                              constraint="consistent" />
+    <mapping:nearest-neighbor direction="write" from="Fluid-Mesh" to="Printer-Mesh"
+                              constraint="consistent" />
+  </participant>
+
+  <m2n:sockets acceptor="Printer" connector="Fluid" exchange-directory="@case" />
+
+  <coupling-scheme:serial-explicit>
+    <participants first="Printer" second="Fluid" />
+    <max-time value="@endTime" />
+    <time-window-size value="@window" />
+    <exchange data="FlowRate" mesh="Printer-Mesh" from="Printer" to="Fluid" />
+    <exchange data="PrintSpeed" mesh="Printer-Mesh" from="Printer" to="Fluid" />
+    <exchange data="MeltTemperature" mesh="Printer-Mesh" from="Printer" to="Fluid" />
+    <exchange data="StrandTemperature" mesh="Printer-Mesh" from="Fluid" to="Printer" />
+    <exchange data="StrandArea" mesh="Printer-Mesh" from="Fluid" to="Printer" />
+  </coupling-scheme:serial-explicit>
+</precice-configuration>

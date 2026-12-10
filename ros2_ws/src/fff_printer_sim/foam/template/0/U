@@ -1,0 +1,11 @@
+FoamFile { format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    bed        { type fixedValue; value uniform (@V 0 0); }
+    nozzle     { type noSlip; }
+    inlet      { @inletU }
+    atmosphere { type pressureInletOutletVelocity; value uniform (0 0 0); }
+    symmetry   { type symmetryPlane; }
+}

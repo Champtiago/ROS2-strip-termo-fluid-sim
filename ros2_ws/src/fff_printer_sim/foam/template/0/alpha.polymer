@@ -1,0 +1,11 @@
+FoamFile { format ascii; class volScalarField; object alpha.polymer; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    bed        { type zeroGradient; }
+    nozzle     { type zeroGradient; }
+    inlet      { type fixedValue; value uniform 1; }
+    atmosphere { type inletOutlet; inletValue uniform 0; value uniform 0; }
+    symmetry   { type symmetryPlane; }
+}
